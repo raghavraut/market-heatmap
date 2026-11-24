@@ -62,9 +62,10 @@ lives on another origin and sends CORS headers.
 For screensaver use over the network, HTTPS is recommended: it enables the
 wake lock and avoids mixed-content blocking.
 
-**Cloudflare:** the whole app can also run on Cloudflare (Pages site + a
-Durable Object Worker for the live data). See [cloudflare/README.md](cloudflare/README.md).
-On Cloudflare the root page is the screensaver; add `?full=1` for controls.
+**Cloudflare (live):** https://market-heatmap.pages.dev/ — connected to this
+private repo; the root page is the screensaver, add `?full=1` for controls.
+The data engine is the `heatmap-engine` Durable Object Worker. See
+[cloudflare/README.md](cloudflare/README.md) for deployment details.
 
 ## Data sources
 
