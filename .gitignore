@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.wrangler/
+_worker.bundle
+.dev.vars*
+.env*
+node_modules/
+data/.rate
+data/.ctl-key

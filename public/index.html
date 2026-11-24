@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>US Equity Heatmap — Live Market Terminal</title>
+<meta name="description" content="Full-screen live heatmap of US equities: NYSE and NASDAQ stocks sized by market capitalisation, coloured by daily move, labelled with ticker and real last price.">
+<style>
+  :root{
+    --bg:#07090b;
+    --panel:rgba(14,17,20,.92);
+    --line:rgba(255,255,255,.10);
+    --txt:#e8edf2;
+    --dim:#8b97a3;
+    --up:#22c55e;
+    --down:#ef4444;
+    --ui-scale:1;
+  }
+  *{box-sizing:border-box;}
+  html,body{height:100%;margin:0;padding:0;background:var(--bg);overflow:hidden;}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,"Helvetica Neue",Arial,sans-serif;
+    color:var(--txt);
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+    cursor:default;
+    user-select:none;
+    -webkit-tap-highlight-color:transparent;
+  }
+  /* screensaver: no cursor and no floating controls once idle */
+  body.idle{cursor:none;}
+  body.screensaver .chrome{display:none !important;}
+  #stage{position:fixed;inset:0;}
+  canvas{display:block;width:100%;height:100%;}
+
+  /* ---------- auto-hiding chrome ---------- */
+  .chrome{
+    position:fixed;z-index:20;
+    opacity:0;pointer-events:none;
+    transition:opacity .28s ease;
+  }
+  body.awake .chrome{opacity:1;pointer-events:auto;}
+  body.pinned .chrome{opacity:1;pointer-events:auto;}
+
+  #hud{
+    top:10px;right:10px;display:flex;align-items:center;gap:6px;
+  }
+  .pill{
+    display:flex;align-items:center;gap:8px;
+    height:30px;padding:0 11px;
+    background:var(--panel);
+    border:1px solid var(--line);
+    border-radius:7px;
+    backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+    font-size:11.5px;font-weight:600;letter-spacing:.04em;
+    color:#cfd8e0;white-space:nowrap;
+    box-shadow:0 6px 22px rgba(0,0,0,.5);
+  }
+  .pill .sep{width:1px;height:13px;background:rgba(255,255,255,.13);}
+  .pill .muted{color:var(--dim);font-weight:500;}
+  .dot{width:7px;height:7px;border-radius:50%;background:#6b7280;flex:none;}
+  .dot.live{background:var(--up);box-shadow:0 0 0 0 rgba(34,197,94,.6);animation:pulse 2.4s infinite;}
+  .dot.pre{background:#f59e0b;}
+  .dot.closed{background:#6b7280;}
+  @keyframes pulse{
+    0%{box-shadow:0 0 0 0 rgba(34,197,94,.55);}
+    70%{box-shadow:0 0 0 7px rgba(34,197,94,0);}
+    100%{box-shadow:0 0 0 0 rgba(34,197,94,0);}
+  }
+  .btn{
+    display:flex;align-items:center;justify-content:center;
+    width:30px;height:30px;flex:none;
+    background:var(--panel);border:1px solid var(--line);border-radius:7px;
+    backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+    color:#cfd8e0;cursor:pointer;padding:0;
+    box-shadow:0 6px 22px rgba(0,0,0,.5);
+    transition:background .15s,color .15s,border-color .15s;
+  }
+  .btn:hover{background:rgba(38,44,52,.96);color:#fff;border-color:rgba(255,255,255,.22);}
+  .btn svg{width:15px;height:15px;display:block;}
+  .btn.on{color:#fff;border-color:rgba(255,255,255,.3);}
+
+  /* ---------- colour legend ---------- */
+  #legend{
+    left:10px;bottom:10px;
+    display:flex;align-items:center;gap:9px;
+    height:28px;padding:0 11px;
+    background:var(--panel);border:1px solid var(--line);border-radius:7px;
+    backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+    font-size:10.5px;font-weight:600;color:var(--dim);letter-spacing:.03em;
+    box-shadow:0 6px 22px rgba(0,0,0,.5);
+  }
+  #legend .bar{
+    width:190px;height:8px;border-radius:2px;
+    background:linear-gradient(90deg,#ef3b3b 0%,#c62f2f 18%,#7a262b 36%,#2b3036 50%,#1f6b39 64%,#23bd4a 82%,#2ae05a 100%);
+  }
+  #legend .num{color:#aeb9c4;font-variant-numeric:tabular-nums;}
+
+  /* ---------- info popover ---------- */
+  #info{
+    top:48px;right:10px;width:330px;
+    background:var(--panel);border:1px solid var(--line);border-radius:10px;
+    backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+    box-shadow:0 20px 60px rgba(0,0,0,.65);
+    padding:14px 15px;font-size:11.5px;line-height:1.6;color:#b9c4ce;
+    display:none;
+  }
+  #info.show{display:block;}
+  #info h4{margin:0 0 7px;font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:#7f8c98;font-weight:700;}
+  #info .row{display:flex;justify-content:space-between;gap:12px;padding:2px 0;}
+  #info .row b{color:#e6edf3;font-weight:600;font-variant-numeric:tabular-nums;}
+  #info hr{border:0;border-top:1px solid rgba(255,255,255,.08);margin:10px 0;}
+  #info kbd{
+    display:inline-block;min-width:16px;text-align:center;
+    background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);
+    border-radius:4px;padding:0 4px;font:600 10px/16px ui-monospace,SFMono-Regular,Menlo,monospace;color:#dbe4ec;
+  }
+  #info .src{color:#7f8c98;font-size:10.5px;line-height:1.55;}
+
+  /* ---------- tooltip ---------- */
+  #tip{
+    position:fixed;z-index:30;pointer-events:none;opacity:0;
+    transform:translate3d(0,0,0);
+    transition:opacity .1s ease;
+    min-width:236px;max-width:330px;
+    background:rgba(11,14,17,.96);
+    border:1px solid rgba(255,255,255,.14);
+    border-radius:9px;
+    box-shadow:0 18px 50px rgba(0,0,0,.7);
+    backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+    padding:11px 13px 10px;
+  }
+  #tip.show{opacity:1;}
+  #tip .head{display:flex;align-items:baseline;gap:8px;margin-bottom:2px;}
+  #tip .sym{font-size:16px;font-weight:700;letter-spacing:.02em;color:#fff;}
+  #tip .ex{font-size:9.5px;font-weight:600;color:#7f8c98;letter-spacing:.06em;text-transform:uppercase;}
+  #tip .name{font-size:11px;color:#9daab6;line-height:1.35;margin-bottom:8px;}
+  #tip .px{display:flex;align-items:baseline;gap:9px;margin-bottom:8px;}
+  #tip .price{font-size:22px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums;letter-spacing:-.01em;}
+  #tip .chg{font-size:12.5px;font-weight:600;font-variant-numeric:tabular-nums;}
+  #tip .grid{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:11px;}
+  #tip .grid .k{color:#7f8c98;}
+  #tip .grid .v{color:#d6dee6;text-align:right;font-variant-numeric:tabular-nums;}
+  #tip .cls{margin-top:8px;padding-top:7px;border-top:1px solid rgba(255,255,255,.09);font-size:10.5px;color:#8b97a3;}
+  #tip .cls b{color:#c3ccd5;font-weight:600;}
+  .up{color:#3ddc78;} .down{color:#ff6b6b;} .flat{color:#9aa6b2;}
+
+  /* ---------- boot / progress ---------- */
+  #boot{
+    position:fixed;inset:0;z-index:40;display:flex;align-items:center;justify-content:center;
+    background:#07090b;transition:opacity .5s ease;
+  }
+  #boot.gone{opacity:0;pointer-events:none;}
+  #boot .inner{text-align:center;}
+  #boot .mark{
+    font-size:12px;font-weight:700;letter-spacing:.34em;color:#5d6b78;text-transform:uppercase;
+    margin-bottom:14px;
+  }
+  #boot .msg{font-size:12px;color:#8b97a3;font-variant-numeric:tabular-nums;}
+  #boot .track{width:220px;height:2px;background:rgba(255,255,255,.09);border-radius:2px;margin:16px auto 0;overflow:hidden;}
+  #boot .fill{height:100%;width:0%;background:linear-gradient(90deg,#22c55e,#3ddc78);transition:width .3s ease;}
+  #boot .err{color:#ff8080;font-size:11.5px;max-width:340px;line-height:1.6;margin-top:12px;}
+
+  #progress{
+    position:fixed;top:0;left:0;height:2px;width:0%;z-index:25;
+    background:linear-gradient(90deg,rgba(34,197,94,.5),rgba(61,220,120,.9));
+    transition:width .4s ease,opacity .6s ease;
+  }
+  #offline{
+    position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:26;
+    display:none;align-items:center;gap:7px;height:26px;padding:0 12px;
+    background:rgba(60,20,20,.92);border:1px solid rgba(255,120,120,.3);border-radius:7px;
+    font-size:11px;font-weight:600;color:#ffb4b4;letter-spacing:.03em;
+    backdrop-filter:blur(12px);
+  }
+  #offline.show{display:flex;}
+  @media (max-width:640px){
+    #legend .bar{width:120px;}
+    #info{width:min(330px,calc(100vw - 20px));}
+  }
+</style>
+</head>
+<body>
+  <div id="stage"><canvas id="cv"></canvas></div>
+
+  <div id="progress"></div>
+
+  <div id="hud" class="chrome">
+    <div class="pill">
+      <span class="dot" id="stateDot"></span>
+      <span id="stateTxt">CONNECTING</span>
+      <span class="sep"></span>
+      <span class="muted" id="clock">--:--:-- ET</span>
+      <span class="sep"></span>
+      <span class="muted" id="count">0 stocks</span>
+      <span class="sep"></span>
+      <span class="muted" id="rate">5 s</span>
+    </div>
+    <button class="btn" id="infoBtn" title="Data &amp; shortcuts (I)" aria-label="Information">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v5.4M12 7.6v.1"/></svg>
+    </button>
+    <button class="btn" id="fsBtn" title="Fullscreen (F)" aria-label="Toggle fullscreen">
+      <svg id="fsIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+    </button>
+  </div>
+
+  <div id="info" class="chrome">
+    <h4>Live market data</h4>
+    <div class="row"><span>Session</span><b id="iSession">—</b></div>
+    <div class="row"><span>Last trade (feed)</span><b id="iTrade">—</b></div>
+    <div class="row"><span>Quotes loaded</span><b id="iReady">—</b></div>
+    <div class="row"><span>Refresh</span><b id="iRate">—</b></div>
+    <hr>
+    <h4>Encoding</h4>
+    <div class="src">
+      Tile area ∝ market capitalisation (mildly compressed so small caps stay legible).<br>
+      Colour = daily % move vs previous close. Label = ticker + <b style="color:#c3ccd5">real last price</b>.<br>
+      All 1,000 quotes are re-fetched every <b style="color:#c3ccd5">5 seconds</b> while the market is open.
+      Outside market hours the last real prices stay on screen.
+    </div>
+    <hr>
+    <h4>Shortcuts</h4>
+    <div class="row"><span>Fullscreen</span><b><kbd>F</kbd></b></div>
+    <div class="row"><span>Hide / show chrome</span><b><kbd>H</kbd></b></div>
+    <div class="row"><span>True market-cap area</span><b><kbd>M</kbd></b></div>
+    <div class="row"><span>Sector &amp; industry labels</span><b><kbd>L</kbd></b></div>
+    <div class="row"><span>This panel</span><b><kbd>I</kbd></b></div>
+    <hr>
+    <div class="src">
+      Prices: Yahoo Finance public chart API (real trades, incl. extended hours).<br>
+      Universe &amp; market cap: NASDAQ screener. Classification: S&amp;P GICS + NASDAQ industry taxonomy.<br>
+      No simulated or placeholder prices are ever displayed.<br>
+      This is the screensaver by default. Open <b style="color:#c3ccd5">?full=1</b> to show the controls.
+    </div>
+  </div>
+
+  <div id="legend" class="chrome">
+    <span class="num">-3%</span>
+    <div class="bar"></div>
+    <span class="num">+3%</span>
+    <span style="color:#6f7c88">daily move</span>
+  </div>
+
+  <div id="offline"><span>●</span><span id="offlineTxt">Feed interrupted — showing last real prices</span></div>
+
+  <div id="tip"></div>
+
+  <div id="boot">
+    <div class="inner">
+      <div class="mark">US Equity Heatmap</div>
+      <div class="msg" id="bootMsg">Connecting to market data…</div>
+      <div class="track"><div class="fill" id="bootFill"></div></div>
+      <div class="err" id="bootErr"></div>
+    </div>
+  </div>
+
+<script src="app.js"></script>
+</body>
+</html>

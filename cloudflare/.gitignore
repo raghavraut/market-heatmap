@@ -1,0 +1,5 @@
+.wrangler/
+_worker.bundle
+.dev.vars*
+.env*
+node_modules/

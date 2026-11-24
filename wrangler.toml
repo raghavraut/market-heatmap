@@ -1,0 +1,7 @@
+# Pages project: static files live in ../../public
+compatibility_date = "2026-11-24"
+
+[[durable_objects.bindings]]
+name = "HEATMAP"
+class_name = "HeatmapEngine"
+script_name = "heatmap-engine"

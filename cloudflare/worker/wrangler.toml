@@ -1,0 +1,11 @@
+name = "heatmap-engine"
+main = "src/index.js"
+compatibility_date = "2026-11-24"
+
+[[durable_objects.bindings]]
+name = "HEATMAP"
+class_name = "HeatmapEngine"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["HeatmapEngine"]
