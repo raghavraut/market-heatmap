@@ -22,7 +22,13 @@ cloudflare/
 ```
 
 `functions/` and the Pages `wrangler.toml` must be at the repository root —
-that is what Cloudflare's GitHub integration looks for.
+that is what Cloudflare's GitHub integration looks for. The Pages Functions
+call the deployed engine Worker at its public `workers.dev` URL, so they do not
+depend on a Pages binding being injected by CI. `public/_routes.json` limits
+Function invocation to `/api/*` and `/moveyourass`.
+
+**Live:** https://market-heatmap.pages.dev/ (screensaver), `?full=1` for controls.
+Private source: https://github.com/raghavraut/market-heatmap.
 
 ## Deploy
 
@@ -40,11 +46,11 @@ that is what Cloudflare's GitHub integration looks for.
    output directory `public` (no build command). Cloudflare auto-detects the
    root `functions/` directory and `wrangler.toml`.
 
-3. **Bind the Durable Object to the Pages project.** The root `wrangler.toml`
-   declares the binding, but if it is not applied, add it in the dashboard:
-   *Workers & Pages → market-heatmap → Settings → Bindings → Add → Durable
-   Object*, variable name `HEATMAP`, namespace `heatmap-engine` /
-   `HeatmapEngine`. Redeploy afterwards.
+3. **Binding (optional).** The root `wrangler.toml` declares the `HEATMAP`
+   binding for local development and direct Worker access. The Pages Functions
+   do not use it — they call `https://heatmap-engine.raghavraut29.workers.dev`
+   — so a missing Pages binding does not break the site. If you rename the
+   Worker, update the `ENGINE` constant in both function files.
 
 4. Open `https://market-heatmap.pages.dev/` — this is the screensaver by
    default. Add `?full=1` for the HUD and controls.
