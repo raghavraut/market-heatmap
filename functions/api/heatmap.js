@@ -1,7 +1,9 @@
-// Same-origin bridge: the Pages site stays purely static, while the quote
-// engine lives in a Durable Object Worker bound as HEATMAP.
+// Pages Function -> deployed Durable Object Worker over HTTPS.
+// Using the Worker's public URL avoids relying on a Pages binding being
+// injected by the Git integration.
+const ENGINE = 'https://heatmap-engine.raghavraut29.workers.dev';
+
 export async function onRequest(context) {
-  const id = context.env.HEATMAP.idFromName('heatmap');
-  const stub = context.env.HEATMAP.get(id);
-  return stub.fetch(new Request(context.request.url, context.request));
+  const url = new URL(context.request.url);
+  return fetch(new Request(ENGINE + url.pathname + url.search, context.request));
 }

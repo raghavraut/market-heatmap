@@ -274,5 +274,9 @@ export class HeatmapEngine {
 }
 
 export default {
-  async fetch() { return new Response('not found', { status: 404 }); },
+  // Also reachable directly at https://heatmap-engine.<account>.workers.dev.
+  async fetch(request, env) {
+    const id = env.HEATMAP.idFromName('heatmap');
+    return env.HEATMAP.get(id).fetch(request);
+  },
 };
