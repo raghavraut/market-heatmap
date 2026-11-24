@@ -8,4 +8,4 @@ class_name = "HeatmapEngine"
 
 [[migrations]]
 tag = "v1"
-new_classes = ["HeatmapEngine"]
+new_sqlite_classes = ["HeatmapEngine"]
