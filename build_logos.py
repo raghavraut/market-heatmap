@@ -36,7 +36,7 @@ UA = {
 }
 CELL = 64
 COLS = 32
-ART = 48
+ART = 60
 
 # Well-known tickers whose corporate URL does not match the company name.
 OVERRIDES = {
@@ -128,25 +128,46 @@ def get(url, tries=2):
     return None
 
 
-def generic_hash():
-    raw = get("https://www.google.com/s2/favicons?domain="
-              "zzzqqqxxxvvv-nonsense-xyz.invalid&sz=64")
-    return hashlib.md5(raw).hexdigest() if raw else None
+def generic_hashes():
+    out = set()
+    for size in (64, 128):
+        raw = get("https://www.google.com/s2/favicons?domain="
+                  f"zzzqqqxxxvvv-nonsense-xyz.invalid&sz={size}")
+        if raw:
+            out.add(hashlib.md5(raw).hexdigest())
+    return out
 
 
 def fetch_logo(domain, bad):
-    for url in (f"https://www.google.com/s2/favicons?domain={domain}&sz=64",
-                f"https://icons.duckduckgo.com/ip3/{domain}.ico"):
-        raw = get(url)
-        if not raw or hashlib.md5(raw).hexdigest() == bad:
+    """Pick the crispest available artwork and trim all transparent padding."""
+    candidates = [
+        f"https://{domain}/apple-touch-icon.png",
+        f"https://www.google.com/s2/favicons?domain={domain}&sz=128",
+        f"https://icons.duckduckgo.com/ip3/{domain}.ico",
+    ]
+    best, best_score = None, 0
+    for url in candidates:
+        raw = get(url, tries=1)
+        if not raw or hashlib.md5(raw).hexdigest() in bad:
             continue
         try:
             im = Image.open(io.BytesIO(raw)).convert("RGBA")
-            im.thumbnail((ART, ART), Image.Resampling.LANCZOS)
-            return im
+            bbox = im.getbbox()
+            if not bbox:
+                continue
+            im = im.crop(bbox)
+            w, h = im.size
+            if w < 8 or h < 8:
+                continue
+            score = min(w, h) * (w * h) ** 0.25
+            if score > best_score:
+                best, best_score = im, score
         except Exception:  # noqa: BLE001
             continue
-    return None
+    if best is None:
+        return None
+    best.thumbnail((ART, ART), Image.Resampling.LANCZOS)
+    return best
 
 
 def main():
@@ -169,7 +190,7 @@ def main():
         print(f"  done in {int(time.time()-t0)}s", flush=True)
     json.dump(cache, open(DOMAIN_CACHE, "w"), indent=0)
 
-    bad = generic_hash()
+    bad = generic_hashes()
     print("fetching favicons…", flush=True)
     t0 = time.time()
     jobs = []

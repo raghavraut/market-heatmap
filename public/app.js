@@ -274,25 +274,41 @@ function typeTile(t) {
   t.logo = 0;
   t.textTop = pad;
   t.textH = ah;
-  if (aw < 12 || ah < 7) { t.pad = pad; return; }
+  t.pad = pad;
+  t.pxSize = 0;
+  if (aw < 6 || ah < 6) return;
 
-  // On tiles big enough to spare the space, reserve a top band for the logo
-  // and centre the text in the remaining area below it.
-  if (LOGO.map[sym] !== undefined && t.w >= 52 && t.h >= 54) {
-    let ls = Math.min(t.w * 0.42, t.h * 0.40, 110);
-    ls = Math.max(0, Math.min(ls, ah - 18));   // always leave room for the label
-    if (ls >= 14) {
-      t.logo = ls;
-      t.textH = Math.max(10, ah - ls - 4);
-      t.textTop = pad + ls + 4;
+  const q = S.quotes.get(t.st.y);
+
+  // Logo first: on a small square it replaces the ticker entirely.
+  if (LOGO.map[sym] !== undefined && t.w >= 24 && t.h >= 24) {
+    let ls = Math.min(t.w * 0.62, t.h * 0.62, 110);
+    if (ls >= 12) {
+      if (t.w < 50 || t.h < 44) {
+        t.logo = ls; t.mode = 4;
+        // Keep the day's move on small squares — just drop the ticker/price.
+        if (q && t.h >= 34 && t.w >= 26) {
+          const p = displayPct(q);
+          const label = p == null ? '—' : (p >= 0 ? '+' : '') + p.toFixed(1) + '%';
+          t.shortPct = true;
+          t.textH = Math.max(8, ah - ls - 2);
+          t.textTop = pad + ls + 2;
+          let ps = Math.min(t.textH * 0.9, aw / (label.length * 0.55), 14 * S.ui);
+          ps = fitFont(label, 600, ps, aw);
+          if (ps >= 5) { t.pxSize = ps; t.priceLen = label.length; }
+        }
+        return;
+      }
+      const room = ah - 18;
+      if (room >= 14) {
+        t.logo = Math.min(ls, room);
+        t.textH = Math.max(10, ah - t.logo - 4);
+        t.textTop = pad + t.logo + 4;
+      }
     }
   }
   const vh = t.textH;
-  t.pad = pad;
-
-  const q = S.quotes.get(t.st.y);
-  // A tile with no real quote is always ticker-only.  Giving it a price mode
-  // would make draw() read a price from a missing quote and abort the canvas.
+  // A tile with no real quote is always ticker-only — never invent a price.
   if (!q) {
     let sz = Math.min(vh * 0.82, aw / (sym.length * 0.60), 15 * S.ui);
     sz = fitFont(sym, 700, sz, aw);
@@ -300,10 +316,14 @@ function typeTile(t) {
     t.symSize = sz; t.pxSize = 0; t.priceLen = 0;
     return;
   }
-  const priceStr = fmtPrice(displayPrice(q));
-  t.priceLen = priceStr.length;
+  const pct = displayPct(q);
+  // Medium squares show the day's move; only large squares show full prices.
+  t.labelIsPct = t.w < 78 || t.h < 70;
+  const labelStr = t.labelIsPct
+    ? (pct == null ? '—' : (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%')
+    : fmtPrice(displayPrice(q));
+  t.priceLen = labelStr.length;
 
-  // tiny tile: ticker only
   const twoLine = vh >= 20 && aw >= 24;
   if (!twoLine) {
     let sz = Math.min(vh * 0.82, aw / (sym.length * 0.60), 15 * S.ui);
@@ -312,13 +332,12 @@ function typeTile(t) {
     t.mode = 1; t.symSize = sz;
     return;
   }
-  // ticker + price (+ % on very large tiles)
-  const showPct = vh >= 74 && aw >= 62;
+  const showPct = !t.labelIsPct && vh >= 74 && aw >= 62;
   const rows = showPct ? 2.62 : 2.02;
   let symSize = Math.min(vh / rows, aw / (sym.length * 0.585), 46 * S.ui);
   symSize = fitFont(sym, 700, symSize, aw);
   let pxSize = symSize * 0.80;
-  pxSize = fitFont(priceStr, 600, pxSize, aw);
+  pxSize = fitFont(labelStr, 600, pxSize, aw);
   if (pxSize < 5.4) {
     let sz = Math.min(vh * 0.8, aw / (sym.length * 0.60), 16 * S.ui);
     sz = fitFont(sym, 700, sz, aw);
@@ -414,7 +433,9 @@ function draw() {
       const idx = LOGO.map[t.st.s];
       if (idx !== undefined) {
         const cell = LOGO.size || 64, cols = LOGO.cols || 32;
-        const d = t.logo, ly = t.y + (t.pad || 2), inset = d * 0.10;
+        const d = t.logo;
+        const ly = t.mode === 4 ? t.y + (t.h - d) / 2 : t.y + (t.pad || 2);
+        const inset = d * 0.04;
         ctx.beginPath();
         ctx.arc(cx, ly + d / 2, d / 2, 0, 6.2832);
         ctx.fillStyle = 'rgba(255,255,255,.97)';
@@ -429,25 +450,36 @@ function draw() {
       ctx.font = f(700, t.symSize);
       ctx.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},${q ? 0.95 : 0.4})`;
       ctx.fillText(t.st.s, cx, cy);
+    } else if (t.mode === 4) {
+      // Small squares: logo + daily move, no ticker or price.
+      if (t.pxSize) {
+        const p = displayPct(q);
+        const label = p == null ? '—' : (p >= 0 ? '+' : '') + p.toFixed(1) + '%';
+        ctx.font = f(600, t.pxSize);
+        ctx.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},.85)`;
+        ctx.fillText(label, cx, t.y + t.textTop + t.textH / 2);
+      }
     } else {
-      const price = q ? fmtPrice(displayPrice(q)) : null;
-      if (price && price.length !== t.priceLen) typeTile(t);
-      const hasPrice = !!(price && t.pxSize);
+      const label = t.labelIsPct
+        ? (pct == null ? '—' : (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%')
+        : (q ? fmtPrice(displayPrice(q)) : null);
+      if (label && label.length !== t.priceLen) typeTile(t);
+      const hasLabel = !!(label && t.pxSize);
       const gap = t.symSize * 0.14;
       const totalH = t.symSize
-        + (hasPrice ? gap + t.pxSize : 0)
-        + (hasPrice && t.mode === 3 ? gap * 0.6 + t.pctSize : 0);
+        + (hasLabel ? gap + t.pxSize : 0)
+        + (hasLabel && t.mode === 3 ? gap * 0.6 + t.pctSize : 0);
       let y = cy - totalH / 2 + t.symSize / 2;
 
       ctx.font = f(700, t.symSize);
       ctx.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},${q ? .97 : .4})`;
       ctx.fillText(t.st.s, cx, y);
 
-      if (hasPrice) {
+      if (hasLabel) {
         y += t.symSize / 2 + gap + t.pxSize / 2;
         ctx.font = f(600, t.pxSize);
         ctx.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},.88)`;
-        ctx.fillText(price, cx, y);
+        ctx.fillText(label, cx, y);
         if (t.mode === 3 && pct != null) {
           y += t.pxSize / 2 + gap * 0.6 + t.pctSize / 2;
           ctx.font = f(600, t.pctSize);
@@ -762,12 +794,22 @@ function applyData(d) {
 
   if (full) { buildLayout(); }
   else if (changed) {
-    // typography only depends on price string length; refresh cheaply
+    // typography only depends on the label string length; refresh cheaply
     for (const t of S.tiles) {
       const q = S.quotes.get(t.st.y);
       if (!q) continue;
-      const len = fmtPrice(displayPrice(q)).length;
-      if (len !== t.priceLen) typeTile(t);
+      if (t.mode === 4 && t.pxSize) {
+        const p = displayPct(q);
+        const short = p == null ? '—' : (p >= 0 ? '+' : '') + p.toFixed(1) + '%';
+        if (short.length !== t.priceLen) typeTile(t);
+        continue;
+      }
+      if (t.mode === 4) continue;
+      const pct = displayPct(q);
+      const label = t.labelIsPct
+        ? (pct == null ? '—' : (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%')
+        : fmtPrice(displayPrice(q));
+      if (label.length !== t.priceLen) typeTile(t);
     }
   }
 
