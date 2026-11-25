@@ -30,7 +30,7 @@ const S = {
   pinned: null,
   flashes: new Map(),    // symbol -> {t, dir}
   capExp: 0.8,           // area compression exponent (M toggles to 1.0)
-  showLabels: true,
+  showLabels: false,
   chromeHidden: false,
   dirty: true,
   animating: false,
