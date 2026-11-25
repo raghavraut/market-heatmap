@@ -282,7 +282,9 @@ function typeTile(t) {
 
   // Logo first: on a small square it replaces the ticker entirely.
   if (LOGO.map[sym] !== undefined && t.w >= 24 && t.h >= 24) {
-    let ls = Math.min(t.w * 0.62, t.h * 0.62, 110);
+    let ls = t.w < 50 || t.h < 44
+      ? Math.min(t.w * 0.58, t.h * 0.58, 64)
+      : Math.min(t.w * 0.34, t.h * 0.32, 74);
     if (ls >= 12) {
       if (t.w < 50 || t.h < 44) {
         t.logo = ls; t.mode = 4;
@@ -435,14 +437,9 @@ function draw() {
         const cell = LOGO.size || 64, cols = LOGO.cols || 32;
         const d = t.logo;
         const ly = t.mode === 4 ? t.y + (t.h - d) / 2 : t.y + (t.pad || 2);
-        const inset = d * 0.04;
-        ctx.beginPath();
-        ctx.arc(cx, ly + d / 2, d / 2, 0, 6.2832);
-        ctx.fillStyle = 'rgba(255,255,255,.97)';
-        ctx.fill();
+        // The disc and logo are already one image — no separate circle drawn.
         ctx.drawImage(atlas, (idx % cols) * cell, Math.floor(idx / cols) * cell,
-                      cell, cell, cx - d / 2 + inset, ly + inset,
-                      d - inset * 2, d - inset * 2);
+                      cell, cell, cx - d / 2, ly, d, d);
       }
     }
 

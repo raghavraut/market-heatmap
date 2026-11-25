@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -36,7 +36,8 @@ UA = {
 }
 CELL = 64
 COLS = 32
-ART = 60
+ART = 40          # artwork inside the baked white circle
+DISC = 60         # circle diameter within a 64px cell
 
 # Well-known tickers whose corporate URL does not match the company name.
 OVERRIDES = {
@@ -166,7 +167,7 @@ def fetch_logo(domain, bad):
             continue
     if best is None:
         return None
-    best.thumbnail((ART, ART), Image.Resampling.LANCZOS)
+    best.thumbnail((CELL, CELL), Image.Resampling.LANCZOS)
     return best
 
 
@@ -208,9 +209,16 @@ def main():
     for (i, sym, domain), im in zip(jobs, logos):
         if im is None:
             continue
-        x = (i % COLS) * CELL + (CELL - ART) // 2
-        y = (i // COLS) * CELL + (CELL - ART) // 2
-        sheet.alpha_composite(im, (x, y))
+        # Bake the circle and the artwork into ONE cell so the runtime can
+        # never draw them at different positions or sizes.
+        tile = Image.new("RGBA", (CELL, CELL), (0, 0, 0, 0))
+        pad = (CELL - DISC) // 2
+        ImageDraw.Draw(tile).ellipse((pad, pad, pad + DISC - 1, pad + DISC - 1),
+                                      fill=(255, 255, 255, 255))
+        art = im.copy()
+        art.thumbnail((ART, ART), Image.Resampling.LANCZOS)
+        tile.alpha_composite(art, ((CELL - art.width) // 2, (CELL - art.height) // 2))
+        sheet.alpha_composite(tile, ((i % COLS) * CELL, (i // COLS) * CELL))
         mapping[sym] = i
 
     sheet.save(os.path.join(PUBLIC, "logos.png"), optimize=True)
