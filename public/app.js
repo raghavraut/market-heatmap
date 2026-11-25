@@ -278,11 +278,14 @@ function typeTile(t) {
 
   // On tiles big enough to spare the space, reserve a top band for the logo
   // and centre the text in the remaining area below it.
-  if (LOGO.map[sym] !== undefined && t.w >= 56 && t.h >= 46) {
-    const ls = Math.max(11, Math.min(22, t.w * 0.20, t.h * 0.22));
-    t.logo = ls;
-    t.textH = Math.max(8, ah - ls - 3);
-    t.textTop = pad + ls + 3;
+  if (LOGO.map[sym] !== undefined && t.w >= 52 && t.h >= 54) {
+    let ls = Math.min(t.w * 0.42, t.h * 0.40, 110);
+    ls = Math.max(0, Math.min(ls, ah - 18));   // always leave room for the label
+    if (ls >= 14) {
+      t.logo = ls;
+      t.textH = Math.max(10, ah - ls - 4);
+      t.textTop = pad + ls + 4;
+    }
   }
   const vh = t.textH;
   t.pad = pad;
@@ -411,8 +414,14 @@ function draw() {
       const idx = LOGO.map[t.st.s];
       if (idx !== undefined) {
         const cell = LOGO.size || 64, cols = LOGO.cols || 32;
+        const d = t.logo, ly = t.y + (t.pad || 2), inset = d * 0.10;
+        ctx.beginPath();
+        ctx.arc(cx, ly + d / 2, d / 2, 0, 6.2832);
+        ctx.fillStyle = 'rgba(255,255,255,.97)';
+        ctx.fill();
         ctx.drawImage(atlas, (idx % cols) * cell, Math.floor(idx / cols) * cell,
-                      cell, cell, t.x + (t.pad || 2), t.y + (t.pad || 2), t.logo, t.logo);
+                      cell, cell, cx - d / 2 + inset, ly + inset,
+                      d - inset * 2, d - inset * 2);
       }
     }
 
@@ -670,16 +679,13 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 const stateDot = document.getElementById('stateDot');
-const stateTxt = document.getElementById('stateTxt');
-const SESSION_LABEL = { REGULAR: 'MARKET OPEN', PRE: 'PRE-MARKET', POST: 'AFTER HOURS', CLOSED: 'MARKET CLOSED' };
 
 function updateHud() {
-  stateTxt.textContent = SESSION_LABEL[S.session] || S.session;
+  // Session text is intentionally not shown — the dot alone is the indicator.
   stateDot.className = 'dot ' + (S.session === 'REGULAR' ? 'live' : S.session === 'PRE' || S.session === 'POST' ? 'pre' : 'closed');
   const shown = S.tiles.length;
   document.getElementById('count').textContent =
     S.ready < S.total ? `${S.ready}/${S.total} quotes` : `${shown} stocks`;
-  document.getElementById('iSession').textContent = SESSION_LABEL[S.session] || S.session;
   document.getElementById('iTrade').textContent = S.newestTrade ? etShort.format(new Date(S.newestTrade * 1000)) + ' ET' : '—';
   document.getElementById('iReady').textContent = `${S.ready} / ${S.total}`;
   document.getElementById('rate').textContent =
