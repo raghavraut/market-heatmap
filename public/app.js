@@ -53,6 +53,12 @@ if (SCREENSAVER) document.body.classList.add('screensaver');
 const FONT = '-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,"Helvetica Neue",Arial,sans-serif';
 const f = (weight, size) => `${weight} ${size.toFixed(2)}px ${FONT}`;
 
+// Pre-built logo atlas (real company favicons, no runtime network requests).
+const LOGO = window.HEATMAP_LOGOS || { map: {}, size: 64, cols: 32 };
+const atlas = new Image();
+atlas.onload = () => requestDraw();
+atlas.src = 'logos.png';
+
 /* ------------------------------------------------------------------ */
 /* colour scale                                                        */
 /* ------------------------------------------------------------------ */
@@ -265,45 +271,59 @@ function typeTile(t) {
   const aw = t.w - pad * 2, ah = t.h - pad * 2;
   const sym = t.st.s;
   t.mode = 0;
+  t.logo = 0;
+  t.textTop = pad;
+  t.textH = ah;
   if (aw < 12 || ah < 7) { t.pad = pad; return; }
+
+  // On tiles big enough to spare the space, reserve a top band for the logo
+  // and centre the text in the remaining area below it.
+  if (LOGO.map[sym] !== undefined && t.w >= 56 && t.h >= 46) {
+    const ls = Math.max(11, Math.min(22, t.w * 0.20, t.h * 0.22));
+    t.logo = ls;
+    t.textH = Math.max(8, ah - ls - 3);
+    t.textTop = pad + ls + 3;
+  }
+  const vh = t.textH;
+  t.pad = pad;
 
   const q = S.quotes.get(t.st.y);
   // A tile with no real quote is always ticker-only.  Giving it a price mode
   // would make draw() read a price from a missing quote and abort the canvas.
   if (!q) {
-    let sz = Math.min(ah * 0.82, aw / (sym.length * 0.60), 15 * S.ui);
+    let sz = Math.min(vh * 0.82, aw / (sym.length * 0.60), 15 * S.ui);
     sz = fitFont(sym, 700, sz, aw);
     t.mode = sz >= 5.2 ? 1 : 0;
-    t.symSize = sz; t.pxSize = 0; t.priceLen = 0; t.pad = pad;
+    t.symSize = sz; t.pxSize = 0; t.priceLen = 0;
     return;
   }
   const priceStr = fmtPrice(displayPrice(q));
   t.priceLen = priceStr.length;
 
   // tiny tile: ticker only
-  const twoLine = ah >= 20 && aw >= 24;
+  const twoLine = vh >= 20 && aw >= 24;
   if (!twoLine) {
-    let sz = Math.min(ah * 0.82, aw / (sym.length * 0.60), 15 * S.ui);
+    let sz = Math.min(vh * 0.82, aw / (sym.length * 0.60), 15 * S.ui);
     sz = fitFont(sym, 700, sz, aw);
-    if (sz < 5.2) { t.mode = 0; t.pad = pad; return; }
-    t.mode = 1; t.symSize = sz; t.pad = pad;
+    if (sz < 5.2) { t.mode = 0; return; }
+    t.mode = 1; t.symSize = sz;
     return;
   }
   // ticker + price (+ % on very large tiles)
-  const showPct = ah >= 74 && aw >= 62;
+  const showPct = vh >= 74 && aw >= 62;
   const rows = showPct ? 2.62 : 2.02;
-  let symSize = Math.min(ah / rows, aw / (sym.length * 0.585), 46 * S.ui);
+  let symSize = Math.min(vh / rows, aw / (sym.length * 0.585), 46 * S.ui);
   symSize = fitFont(sym, 700, symSize, aw);
   let pxSize = symSize * 0.80;
   pxSize = fitFont(priceStr, 600, pxSize, aw);
   if (pxSize < 5.4) {
-    let sz = Math.min(ah * 0.8, aw / (sym.length * 0.60), 16 * S.ui);
+    let sz = Math.min(vh * 0.8, aw / (sym.length * 0.60), 16 * S.ui);
     sz = fitFont(sym, 700, sz, aw);
-    t.mode = sz >= 5.2 ? 1 : 0; t.symSize = sz; t.pad = pad;
+    t.mode = sz >= 5.2 ? 1 : 0; t.symSize = sz;
     return;
   }
   t.mode = showPct ? 3 : 2;
-  t.symSize = symSize; t.pxSize = pxSize; t.pad = pad;
+  t.symSize = symSize; t.pxSize = pxSize;
   t.pctSize = showPct ? Math.max(6, symSize * 0.52) : 0;
 }
 
@@ -385,7 +405,16 @@ function draw() {
 
     const ink = q ? inkFor(col, pct) : [150, 160, 170];
     const cx = t.x + t.w / 2;
-    const cy = t.y + t.h / 2;
+    const cy = t.y + (t.textTop !== undefined ? t.textTop + t.textH / 2 : t.h / 2);
+
+    if (t.logo && atlas.complete && atlas.naturalWidth) {
+      const idx = LOGO.map[t.st.s];
+      if (idx !== undefined) {
+        const cell = LOGO.size || 64, cols = LOGO.cols || 32;
+        ctx.drawImage(atlas, (idx % cols) * cell, Math.floor(idx / cols) * cell,
+                      cell, cell, t.x + (t.pad || 2), t.y + (t.pad || 2), t.logo, t.logo);
+      }
+    }
 
     if (t.mode === 1) {
       ctx.font = f(700, t.symSize);

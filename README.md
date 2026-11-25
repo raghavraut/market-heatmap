@@ -2,9 +2,13 @@
 
 A full-screen canvas heatmap of ~1,000 US listed stocks. Tile **area** follows
 market capitalisation, tile **colour** follows the day's percentage move, and
-every tile is labelled with its ticker and **real last price**. Nothing is
-simulated: when a quote is unavailable the tile simply shows no price rather
-than a made-up number.
+every tile is labelled with its ticker and **real last price**, and large tiles
+carry the company's real logo. Nothing is simulated: when a quote is
+unavailable the tile simply shows no price rather than a made-up number.
+
+Logos are baked into a local sprite atlas (`public/logos.png`, 955 real company
+favicons) by `python build_logos.py`; the running page makes no network requests
+for artwork. Re-run that script if the universe changes.
 
 ## Run it
 
