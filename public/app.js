@@ -13,6 +13,7 @@
 /* ------------------------------------------------------------------ */
 const cv  = document.getElementById('cv');
 const ctx = cv.getContext('2d', { alpha: false, desynchronized: true });
+const sceneCv = document.getElementById('sceneCv');
 
 const S = {
   universe: [],          // [{s,y,n,sec,ind,cap,r}]
@@ -25,30 +26,79 @@ const S = {
   total: 0,
   dpr: 1, W: 0, H: 0, ui: 1,
   tiles: [],             // laid out tiles
+  tileByY: new Map(),    // y -> tile (O(1) lookup for tick flashes)
   labels: [],            // sector / industry label bands
   hover: null,
   pinned: null,
-  flashes: new Map(),    // symbol -> {t, dir}
+  pinPos: { x: 0, y: 0 },
+  flashes: new Map(),    // y -> {t, dir}
   capExp: 0.8,           // area compression exponent (M toggles to 1.0)
   showLabels: false,
   chromeHidden: false,
   dirty: true,
-  animating: false,
+  baseDirty: true,
   lastFetchOk: 0,
   booted: false,
   pollMs: 2000,
+  sweepSeconds: 5,
   targetCount: 0,
 };
+
+// Offscreen base mosaic cache so 60fps ambient screensaver animation only
+// blits once and draws lightweight overlays (<2% CPU/GPU).
+const baseCv = document.createElement('canvas');
+const bctx = baseCv.getContext('2d', { alpha: false });
 
 // The server refreshes every quote every 5 s during regular hours.  Poll a
 // little faster than that so a newly fetched tick reaches the screen quickly.
 const API_BASE = window.HEATMAP_API_BASE || '';
+function apiUrl(path) {
+  if (!API_BASE) return path;
+  return API_BASE.replace(/\/?$/, '/') + path.replace(/^\//, '');
+}
 const POLL_MS = { REGULAR: 2000, PRE: 4000, POST: 4000, CLOSED: 10000 };
 const qs = new URLSearchParams(location.search);
 // The site's default view is the screensaver; ?full=1 restores the controls.
 const SCREENSAVER = qs.has('screensaver') || qs.has('ss')
                  || (!qs.has('full') && !qs.has('normal'));
 if (SCREENSAVER) document.body.classList.add('screensaver');
+const reducedMotionMQ = window.matchMedia
+  ? window.matchMedia('(prefers-reduced-motion: reduce)')
+  : null;
+const ambientOn = () => SCREENSAVER && !(reducedMotionMQ && reducedMotionMQ.matches);
+const driftPad = () => ambientOn() ? 4 : 0;
+
+// Screensaver scene rotation: heatmap shows 30s (?cycle=N overrides), then each
+// scene appears for 10s one after another (?scene=nyc locks one).
+const PLAYLIST = ['heatmap', 'nyc', 'heatmap', 'coast', 'heatmap', 'cloud', 'heatmap', 'beach'];
+const BASE_HEATMAP_MS = Math.max(5, Number(qs.get('cycle')) || 30) * 1000;
+const FADE_MS = 2400; // matches #sceneCv CSS opacity transition
+const SCENE_DUR_MS = {
+  heatmap: BASE_HEATMAP_MS,
+  nyc: 10000,   // plays smoothly across 10s slot + 2.4s fade-out (~1.02x, never freezes)
+  coast: 10000, // plays smoothly across 10s slot + 2.4s fade-out (~1.08x, never freezes)
+  cloud: 10000, // 10s non-repeating sunset cumulonimbus
+  beach: 10000, // 10s aerial crescent bay
+};
+const currentDurMs = () => SCENE_DUR_MS[SCENE_STATE.current] || BASE_HEATMAP_MS;
+const LOCK_SCENE = qs.get('scene');
+const sceneEngine = SCREENSAVER && window.HEATMAP_SCENES && sceneCv
+  ? window.HEATMAP_SCENES.createEngine(sceneCv)
+  : null;
+const SCENE_STATE = {
+  idx: LOCK_SCENE && ['heatmap', 'nyc', 'coast', 'cloud', 'beach'].includes(LOCK_SCENE)
+    ? Math.max(0, PLAYLIST.indexOf(LOCK_SCENE))
+    : 0,
+  current: LOCK_SCENE && ['heatmap', 'nyc', 'coast', 'cloud', 'beach'].includes(LOCK_SCENE)
+    ? LOCK_SCENE
+    : 'heatmap',
+  paused: !!LOCK_SCENE,
+  lastSwitch: performance.now(),
+  sceneRaf: 0,
+  sceneStart: performance.now(),
+  fadeOut: null,   // outgoing scene stays live & moving throughout the 2.4s dissolve
+  fadeTimer: 0,
+};
 
 const FONT = '-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,"Helvetica Neue",Arial,sans-serif';
 const f = (weight, size) => `${weight} ${size.toFixed(2)}px ${FONT}`;
@@ -56,7 +106,7 @@ const f = (weight, size) => `${weight} ${size.toFixed(2)}px ${FONT}`;
 // Pre-built logo atlas (real company favicons, no runtime network requests).
 const LOGO = window.HEATMAP_LOGOS || { map: {}, size: 64, cols: 32 };
 const atlas = new Image();
-atlas.onload = () => requestDraw();
+atlas.onload = () => { S.baseDirty = true; requestDraw(); };
 atlas.src = 'logos.png';
 
 /* ------------------------------------------------------------------ */
@@ -103,6 +153,12 @@ function fmtPrice(p) {
   if (p >= 1)     return '$' + p.toFixed(2);
   if (p >= 0.1)   return '$' + p.toFixed(3);
   return '$' + p.toFixed(4);
+}
+function fmtPct(p, digits = 2) {
+  if (p == null || !Number.isFinite(p)) return '—';
+  const r = Number(p.toFixed(digits));
+  if (r === 0) return (0).toFixed(digits) + '%';
+  return (r > 0 ? '+' : '') + r.toFixed(digits) + '%';
 }
 function fmtCap(v) {
   if (!v) return '—';
@@ -184,8 +240,13 @@ function squarify(items, rect) {
 /* ------------------------------------------------------------------ */
 function buildLayout() {
   const W = S.W, H = S.H;
-  if (!W || !H || !S.universe.length) { S.tiles = []; S.labels = []; return; }
+  if (!W || !H || !S.universe.length) {
+    S.tiles = []; S.tileByY = new Map(); S.labels = []; S.baseDirty = true;
+    return;
+  }
 
+  const pad = driftPad();
+  const LW = W + pad * 2, LH = H + pad * 2;
   const ui = S.ui = Math.max(0.72, Math.min(2.4, Math.min(W, H) / 1080));
   // adaptive density: keep tiles legible on any display, 300..1000 names
   const target = Math.max(300, Math.min(S.universe.length, Math.round((W * H) / (2600))));
@@ -208,7 +269,7 @@ function buildLayout() {
     ind.items.push({ v: w, st });
   }
   const secArr = [...sectors.values()].sort((a, b) => b.v - a.v);
-  const secRects = squarify(secArr, { x: 0, y: 0, w: W, h: H });
+  const secRects = squarify(secArr, { x: 0, y: 0, w: LW, h: LH });
 
   const tiles = [], labels = [];
   const snap = v => Math.round(v * S.dpr) / S.dpr;
@@ -254,7 +315,9 @@ function buildLayout() {
   });
 
   S.tiles = tiles;
+  S.tileByY = new Map(tiles.map(t => [t.st.y, t]));
   S.labels = labels;
+  S.baseDirty = true;
   S.dirty = true;
 }
 
@@ -272,83 +335,166 @@ function typeTile(t) {
   const sym = t.st.s;
   t.mode = 0;
   t.logo = 0;
+  t.logoTop = pad;
   t.textTop = pad;
   t.textH = ah;
   t.pad = pad;
   t.pxSize = 0;
+  t.symSize = 0;
+  t.pctSize = 0;
+  t.priceLen = 0;
+  t.labelIsPct = false;
+  t.shortPct = false;
   if (aw < 6 || ah < 6) return;
 
   const q = S.quotes.get(t.st.y);
+  const hasLogo = LOGO.map[sym] !== undefined;
 
-  // Logo first: on a small square it replaces the ticker entirely.
-  if (LOGO.map[sym] !== undefined && t.w >= 24 && t.h >= 24) {
-    let ls = t.w < 50 || t.h < 44
-      ? Math.min(t.w * 0.58, t.h * 0.58, 64)
-      : Math.min(t.w * 0.34, t.h * 0.32, 74);
-    if (ls >= 12) {
-      if (t.w < 50 || t.h < 44) {
-        t.logo = ls; t.mode = 4;
-        // Keep the day's move on small squares — just drop the ticker/price.
-        if (q && t.h >= 34 && t.w >= 26) {
-          const p = displayPct(q);
-          const label = p == null ? '—' : (p >= 0 ? '+' : '') + p.toFixed(1) + '%';
-          t.shortPct = true;
-          t.textH = Math.max(8, ah - ls - 2);
-          t.textTop = pad + ls + 2;
-          let ps = Math.min(t.textH * 0.9, aw / (label.length * 0.55), 14 * S.ui);
-          ps = fitFont(label, 600, ps, aw);
-          if (ps >= 5) { t.pxSize = ps; t.priceLen = label.length; }
+  // Logo first: on small tiles the logo replaces the ticker; if tall enough,
+  // place the daily % move cleanly underneath with zero overlap.
+  if (hasLogo && t.w >= 24 && t.h >= 24) {
+    if (t.w < 50 || t.h < 44) {
+      t.mode = 4;
+      if (q && t.h >= 34 && t.w >= 26) {
+        const label = fmtPct(displayPct(q), 1);
+        const gap = Math.max(1.5, Math.min(3, ah * 0.06));
+        const maxPctH = Math.max(7, Math.min(11 * S.ui, ah * 0.30));
+        let ps = Math.min(maxPctH, aw / (label.length * 0.56));
+        ps = fitFont(label, 600, ps, aw);
+        if (ps >= 5.2) {
+          const textH = ps * 1.15;
+          const ls = Math.min(aw * 0.88, ah - textH - gap, 46);
+          if (ls >= 12) {
+            const totalH = ls + gap + textH;
+            const top = pad + (ah - totalH) / 2;
+            t.logo = ls;
+            t.logoTop = top;
+            t.textTop = top + ls + gap;
+            t.textH = textH;
+            t.shortPct = true;
+            t.pxSize = ps;
+            t.priceLen = label.length;
+            return;
+          }
         }
+      }
+      const ls = Math.min(t.w * 0.64, t.h * 0.64, aw, ah, 48);
+      if (ls >= 12) {
+        t.logo = ls;
+        t.logoTop = (t.h - ls) / 2;
         return;
       }
-      const room = ah - 18;
-      if (room >= 14) {
-        t.logo = Math.min(ls, room);
-        t.textH = Math.max(10, ah - t.logo - 4);
-        t.textTop = pad + t.logo + 4;
-      }
+      t.mode = 0;
     }
   }
-  const vh = t.textH;
-  // A tile with no real quote is always ticker-only — never invent a price.
+
+  // Medium & large tiles: compute text lines and reserve space for the logo
+  // above so the entire [logo + text] stack stays centered and balanced.
   if (!q) {
-    let sz = Math.min(vh * 0.82, aw / (sym.length * 0.60), 15 * S.ui);
+    if (hasLogo && t.w >= 50 && t.h >= 44) {
+      const gap = 3;
+      const maxLogo = Math.min(t.w * 0.34, t.h * 0.36, 70);
+      const minText = 11;
+      if (ah - minText - gap >= 14) {
+        t.logo = Math.min(maxLogo, ah - minText - gap);
+        t.textH = Math.max(minText, ah - t.logo - gap);
+      }
+    }
+    let sz = Math.min(t.textH * 0.78, aw / (sym.length * 0.60), 16 * S.ui);
     sz = fitFont(sym, 700, sz, aw);
+    if (t.logo) {
+      const gap = 3;
+      const totalH = t.logo + gap + sz;
+      t.logoTop = pad + (ah - totalH) / 2;
+      t.textTop = t.logoTop + t.logo + gap;
+      t.textH = sz;
+    }
     t.mode = sz >= 5.2 ? 1 : 0;
-    t.symSize = sz; t.pxSize = 0; t.priceLen = 0;
+    t.symSize = sz;
     return;
   }
+
   const pct = displayPct(q);
-  // Medium squares show the day's move; only large squares show full prices.
-  t.labelIsPct = t.w < 78 || t.h < 70;
+  // Medium squares show the day's move; large squares show real last price.
+  t.labelIsPct = t.w < 78 || t.h < 68;
   const labelStr = t.labelIsPct
-    ? (pct == null ? '—' : (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%')
+    ? fmtPct(pct, 2)
     : fmtPrice(displayPrice(q));
   t.priceLen = labelStr.length;
 
-  const twoLine = vh >= 20 && aw >= 24;
+  // Decide logo reservation first so hero tiles don't lose their % line.
+  const canLogo = hasLogo && t.w >= 50 && t.h >= 44;
+  const showPct = !t.labelIsPct && aw >= 56 && ah >= 54;
+  let gap = canLogo ? Math.max(2, Math.min(6, ah * 0.04)) : 0;
+  if (canLogo) {
+    const share = showPct ? 0.30 : 0.34;
+    const minText = showPct ? Math.min(36, ah * 0.62) : (ah >= 38 ? 20 : 12);
+    const maxLogo = Math.min(t.w * 0.34, t.h * share, 72);
+    const room = ah - minText - gap;
+    if (room >= 14) {
+      t.logo = Math.min(maxLogo, room);
+      t.textH = Math.max(10, ah - t.logo - gap);
+    } else {
+      gap = 0;
+    }
+  }
+
+  const vh = t.textH;
+  const twoLine = vh >= 18 && aw >= 24;
   if (!twoLine) {
-    let sz = Math.min(vh * 0.82, aw / (sym.length * 0.60), 15 * S.ui);
+    let sz = Math.min(vh * 0.82, aw / (sym.length * 0.60), 16 * S.ui);
     sz = fitFont(sym, 700, sz, aw);
-    if (sz < 5.2) { t.mode = 0; return; }
+    if (sz < 5.2) {
+      if (t.logo >= 12) { t.mode = 4; t.logoTop = (t.h - t.logo) / 2; return; }
+      t.mode = 0; t.logo = 0; return;
+    }
+    if (t.logo) {
+      const totalH = t.logo + gap + sz;
+      t.logoTop = pad + (ah - totalH) / 2;
+      t.textTop = t.logoTop + t.logo + gap;
+      t.textH = sz;
+    }
     t.mode = 1; t.symSize = sz;
     return;
   }
-  const showPct = !t.labelIsPct && vh >= 74 && aw >= 62;
-  const rows = showPct ? 2.62 : 2.02;
+
+  const usePct = showPct && vh >= 30;
+  const rows = usePct ? 2.75 : 2.02;
   let symSize = Math.min(vh / rows, aw / (sym.length * 0.585), 46 * S.ui);
   symSize = fitFont(sym, 700, symSize, aw);
-  let pxSize = symSize * 0.80;
+  let pxSize = symSize * 0.78;
   pxSize = fitFont(labelStr, 600, pxSize, aw);
-  if (pxSize < 5.4) {
+  let pctSize = 0;
+  if (usePct) {
+    const pctStr = fmtPct(pct, 2);
+    pctSize = Math.max(6, Math.min(symSize * 0.54, vh * 0.24));
+    pctSize = fitFont(pctStr, 600, pctSize, aw);
+  }
+  if (pxSize < 5.2) {
     let sz = Math.min(vh * 0.8, aw / (sym.length * 0.60), 16 * S.ui);
     sz = fitFont(sym, 700, sz, aw);
-    t.mode = sz >= 5.2 ? 1 : 0; t.symSize = sz;
+    if (t.logo) {
+      const totalH = t.logo + gap + sz;
+      t.logoTop = pad + (ah - totalH) / 2;
+      t.textTop = t.logoTop + t.logo + gap;
+      t.textH = sz;
+    }
+    t.mode = sz >= 5.2 ? 1 : 0; t.symSize = sz; t.pxSize = 0;
     return;
   }
-  t.mode = showPct ? 3 : 2;
-  t.symSize = symSize; t.pxSize = pxSize;
-  t.pctSize = showPct ? Math.max(6, symSize * 0.52) : 0;
+  const effectivePct = usePct && pctSize >= 5.5;
+  t.mode = effectivePct ? 3 : 2;
+  t.symSize = symSize;
+  t.pxSize = pxSize;
+  t.pctSize = effectivePct ? pctSize : 0;
+  if (t.logo) {
+    const lineGap = symSize * 0.14;
+    const textBlock = symSize + lineGap + pxSize + (effectivePct ? lineGap * 0.6 + pctSize : 0);
+    const totalH = t.logo + gap + textBlock;
+    t.logoTop = pad + Math.max(0, (ah - totalH) / 2);
+    t.textTop = t.logoTop + t.logo + gap;
+    t.textH = textBlock;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -375,192 +521,289 @@ function displayPct(q) {
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const w = window.innerWidth, h = window.innerHeight;
-  if (w === S.W && h === S.H && dpr === S.dpr) return;
+  const pad = driftPad();
+  const bw = Math.round((w + pad * 2) * dpr);
+  const bh = Math.round((h + pad * 2) * dpr);
+  if (w === S.W && h === S.H && dpr === S.dpr && baseCv.width === bw && baseCv.height === bh) return;
   S.dpr = dpr; S.W = w; S.H = h;
   cv.width = Math.round(w * dpr);
   cv.height = Math.round(h * dpr);
   cv.style.width = w + 'px';
   cv.style.height = h + 'px';
+  baseCv.width = bw;
+  baseCv.height = bh;
+  if (sceneEngine) sceneEngine.resize(w, h, dpr);
   buildLayout();
   draw();
 }
 
-function roundRect(x, y, w, h, r) {
-  if (r <= 0.4) { ctx.beginPath(); ctx.rect(x, y, w, h); return; }
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
+function roundRect(c, x, y, w, h, r) {
+  if (r <= 0.4) { c.beginPath(); c.rect(x, y, w, h); return; }
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
 }
 
-function draw() {
-  const now = performance.now();
-  ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
-  ctx.fillStyle = '#07090b';
-  ctx.fillRect(0, 0, S.W, S.H);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
+function drawTile(c, t, q, allowRetype) {
+  const pct = q ? displayPct(q) : null;
+  const col = q ? colorFor(pct) : NODATA;
+  const r = Math.min(2.5, Math.min(t.w, t.h) * 0.06);
+
+  roundRect(c, t.x, t.y, t.w, t.h, r);
+  c.fillStyle = rgb(col);
+  c.fill();
+
+  if (t.mode === 0) {
+    if (t.w > 6 && t.h > 6 && q) {
+      c.strokeStyle = 'rgba(255,255,255,.045)';
+      c.lineWidth = 1;
+      c.stroke();
+    }
+    return;
+  }
+
+  const ink = q ? inkFor(col, pct) : [150, 160, 170];
+  const cx = t.x + t.w / 2;
+  const cy = t.y + (t.textTop !== undefined ? t.textTop + t.textH / 2 : t.h / 2);
+
+  if (t.logo && atlas.complete && atlas.naturalWidth) {
+    const idx = LOGO.map[t.st.s];
+    if (idx !== undefined) {
+      const cell = LOGO.size || 64, cols = LOGO.cols || 32;
+      const d = t.logo;
+      const ly = t.y + (t.logoTop !== undefined ? t.logoTop : (t.pad || 2));
+      // Transparent logo cell with no baked background disc.
+      c.drawImage(atlas, (idx % cols) * cell, Math.floor(idx / cols) * cell,
+                  cell, cell, cx - d / 2, ly, d, d);
+    }
+  }
+
+  if (t.mode === 1) {
+    c.font = f(700, t.symSize);
+    c.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},${q ? 0.95 : 0.4})`;
+    c.fillText(t.st.s, cx, cy);
+  } else if (t.mode === 4) {
+    // Small squares: logo + daily move, no ticker or price.
+    if (t.pxSize && q) {
+      const label = fmtPct(displayPct(q), 1);
+      c.font = f(600, t.pxSize);
+      c.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},.90)`;
+      c.fillText(label, cx, t.y + t.textTop + t.textH / 2);
+    }
+  } else {
+    const label = t.labelIsPct
+      ? fmtPct(pct, 2)
+      : (q ? fmtPrice(displayPrice(q)) : null);
+    if (allowRetype && label && label.length !== t.priceLen) typeTile(t);
+    const hasLabel = !!(label && t.pxSize);
+    const gap = t.symSize * 0.14;
+    const totalH = t.symSize
+      + (hasLabel ? gap + t.pxSize : 0)
+      + (hasLabel && t.mode === 3 ? gap * 0.6 + t.pctSize : 0);
+    let y = cy - totalH / 2 + t.symSize / 2;
+
+    c.font = f(700, t.symSize);
+    c.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},${q ? .97 : .4})`;
+    c.fillText(t.st.s, cx, y);
+
+    if (hasLabel) {
+      y += t.symSize / 2 + gap + t.pxSize / 2;
+      c.font = f(600, t.pxSize);
+      c.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},.88)`;
+      c.fillText(label, cx, y);
+      if (t.mode === 3 && pct != null) {
+        y += t.pxSize / 2 + gap * 0.6 + t.pctSize / 2;
+        c.font = f(600, t.pctSize);
+        c.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},.72)`;
+        c.fillText(fmtPct(pct, 2), cx, y);
+      }
+    }
+  }
+
+  // extended-hours marker
+  if (q && q.ep != null && q.et > q.t && (S.session === 'PRE' || S.session === 'POST') && t.w > 34 && t.h > 24) {
+    c.fillStyle = 'rgba(245,158,11,.85)';
+    c.beginPath();
+    c.arc(t.x + t.w - 5.5, t.y + 5.5, 1.9, 0, 6.2832);
+    c.fill();
+  }
+}
+
+function drawBase() {
+  const pad = driftPad();
+  const LW = S.W + pad * 2, LH = S.H + pad * 2;
+  bctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
+  bctx.fillStyle = '#07090b';
+  bctx.fillRect(0, 0, LW, LH);
+  bctx.textAlign = 'center';
+  bctx.textBaseline = 'middle';
 
   const tiles = S.tiles;
-  let flashing = false;
-
   for (let i = 0; i < tiles.length; i++) {
     const t = tiles[i];
-    const q = S.quotes.get(t.st.y);
-    const pct = q ? displayPct(q) : null;
-    const col = q ? colorFor(pct) : NODATA;
-    const r = Math.min(2.5, Math.min(t.w, t.h) * 0.06);
-
-    roundRect(t.x, t.y, t.w, t.h, r);
-    ctx.fillStyle = rgb(col);
-    ctx.fill();
-
-    if (t.mode === 0) {
-      if (t.w > 6 && t.h > 6 && q) {
-        ctx.strokeStyle = 'rgba(255,255,255,.045)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-      }
-      continue;
-    }
-
-    const ink = q ? inkFor(col, pct) : [150, 160, 170];
-    const cx = t.x + t.w / 2;
-    const cy = t.y + (t.textTop !== undefined ? t.textTop + t.textH / 2 : t.h / 2);
-
-    if (t.logo && atlas.complete && atlas.naturalWidth) {
-      const idx = LOGO.map[t.st.s];
-      if (idx !== undefined) {
-        const cell = LOGO.size || 64, cols = LOGO.cols || 32;
-        const d = t.logo;
-        const ly = t.mode === 4 ? t.y + (t.h - d) / 2 : t.y + (t.pad || 2);
-        // The disc and logo are already one image — no separate circle drawn.
-        ctx.drawImage(atlas, (idx % cols) * cell, Math.floor(idx / cols) * cell,
-                      cell, cell, cx - d / 2, ly, d, d);
-      }
-    }
-
-    if (t.mode === 1) {
-      ctx.font = f(700, t.symSize);
-      ctx.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},${q ? 0.95 : 0.4})`;
-      ctx.fillText(t.st.s, cx, cy);
-    } else if (t.mode === 4) {
-      // Small squares: logo + daily move, no ticker or price.
-      if (t.pxSize) {
-        const p = displayPct(q);
-        const label = p == null ? '—' : (p >= 0 ? '+' : '') + p.toFixed(1) + '%';
-        ctx.font = f(600, t.pxSize);
-        ctx.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},.85)`;
-        ctx.fillText(label, cx, t.y + t.textTop + t.textH / 2);
-      }
-    } else {
-      const label = t.labelIsPct
-        ? (pct == null ? '—' : (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%')
-        : (q ? fmtPrice(displayPrice(q)) : null);
-      if (label && label.length !== t.priceLen) typeTile(t);
-      const hasLabel = !!(label && t.pxSize);
-      const gap = t.symSize * 0.14;
-      const totalH = t.symSize
-        + (hasLabel ? gap + t.pxSize : 0)
-        + (hasLabel && t.mode === 3 ? gap * 0.6 + t.pctSize : 0);
-      let y = cy - totalH / 2 + t.symSize / 2;
-
-      ctx.font = f(700, t.symSize);
-      ctx.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},${q ? .97 : .4})`;
-      ctx.fillText(t.st.s, cx, y);
-
-      if (hasLabel) {
-        y += t.symSize / 2 + gap + t.pxSize / 2;
-        ctx.font = f(600, t.pxSize);
-        ctx.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},.88)`;
-        ctx.fillText(label, cx, y);
-        if (t.mode === 3 && pct != null) {
-          y += t.pxSize / 2 + gap * 0.6 + t.pctSize / 2;
-          ctx.font = f(600, t.pctSize);
-          ctx.fillStyle = `rgba(${ink[0]},${ink[1]},${ink[2]},.66)`;
-          ctx.fillText((pct >= 0 ? '+' : '') + pct.toFixed(2) + '%', cx, y);
-        }
-      }
-    }
-
-    // extended-hours marker
-    if (q && q.ep != null && q.et > q.t && (S.session === 'PRE' || S.session === 'POST') && t.w > 34 && t.h > 24) {
-      ctx.fillStyle = 'rgba(245,158,11,.85)';
-      ctx.beginPath();
-      ctx.arc(t.x + t.w - 5.5, t.y + 5.5, 1.9, 0, 6.2832);
-      ctx.fill();
-    }
-
-    // tick flash
-    const fl = S.flashes.get(t.st.s);
-    if (fl) {
-      const age = now - fl.t;
-      if (age < 620) {
-        flashing = true;
-        const a = (1 - age / 620) * 0.5;
-        ctx.strokeStyle = fl.dir > 0 ? `rgba(190,255,210,${a})` : `rgba(255,205,205,${a})`;
-        ctx.lineWidth = 1.4;
-        roundRect(t.x + 0.7, t.y + 0.7, t.w - 1.4, t.h - 1.4, r);
-        ctx.stroke();
-      } else S.flashes.delete(t.st.s);
-    }
+    drawTile(bctx, t, S.quotes.get(t.st.y), true);
   }
 
   // group labels
   if (S.showLabels) {
     for (const L of S.labels) {
       if (L.kind === 'sector') {
-        const size = Math.min(L.h * 0.62, 15 * L.ui);
-        ctx.font = f(700, size);
-        if ('letterSpacing' in ctx) ctx.letterSpacing = (1.6 * L.ui).toFixed(1) + 'px';
-        ctx.fillStyle = 'rgba(226,236,244,.62)';
-        ctx.textAlign = 'center';
+        const size = Math.min(L.h * 0.64, 15 * L.ui);
+        bctx.font = f(700, size);
+        if ('letterSpacing' in bctx) bctx.letterSpacing = (1.6 * L.ui).toFixed(1) + 'px';
+        bctx.fillStyle = 'rgba(235,242,248,.86)';
+        bctx.textAlign = 'center';
         let txt = L.text;
-        if (ctx.measureText(txt).width > L.w - 8) {
-          while (txt.length > 3 && ctx.measureText(txt + '…').width > L.w - 8) txt = txt.slice(0, -1);
+        if (bctx.measureText(txt).width > L.w - 8) {
+          while (txt.length > 3 && bctx.measureText(txt + '…').width > L.w - 8) txt = txt.slice(0, -1);
           txt += '…';
         }
-        ctx.fillText(txt, L.x + L.w / 2, L.y + L.h / 2);
-        if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+        bctx.fillText(txt, L.x + L.w / 2, L.y + L.h / 2);
+        if ('letterSpacing' in bctx) bctx.letterSpacing = '0px';
       } else {
-        const size = Math.min(L.h * 0.66, 11.5 * L.ui);
-        ctx.font = f(600, size);
-        ctx.fillStyle = 'rgba(200,214,226,.34)';
-        ctx.textAlign = 'left';
+        const size = Math.min(L.h * 0.72, 11.5 * L.ui);
+        bctx.font = f(600, size);
+        bctx.fillStyle = 'rgba(218,228,238,.72)';
+        bctx.textAlign = 'left';
         let txt = L.text;
-        if (ctx.measureText(txt).width > L.w - 5) {
-          while (txt.length > 3 && ctx.measureText(txt + '…').width > L.w - 5) txt = txt.slice(0, -1);
+        if (bctx.measureText(txt).width > L.w - 5) {
+          while (txt.length > 3 && bctx.measureText(txt + '…').width > L.w - 5) txt = txt.slice(0, -1);
           txt += '…';
         }
-        ctx.fillText(txt, L.x + 2.5, L.y + L.h / 2);
+        bctx.fillText(txt, L.x + 2.5, L.y + L.h / 2);
       }
     }
-    ctx.textAlign = 'center';
+    bctx.textAlign = 'center';
+  }
+  S.baseDirty = false;
+}
+
+function draw() {
+  if (!S.W || !S.H) return;
+  const now = performance.now();
+  if (S.baseDirty) drawBase();
+
+  const ambient = ambientOn() && S.tiles.length > 0;
+  const pad = driftPad();
+  // Calm Lissajous pixel-drift for OLED / monitor burn-in protection.
+  const dx = ambient ? Math.sin(now * 0.000072) * 3.0 : 0;
+  const dy = ambient ? Math.cos(now * 0.000051) * 3.0 : 0;
+  const ox = -pad + dx, oy = -pad + dy;
+
+  ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
+  ctx.fillStyle = '#07090b';
+  ctx.fillRect(0, 0, S.W, S.H);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  ctx.save();
+  ctx.translate(ox, oy);
+
+  // 1) Blit cached static mosaic (0.2ms GPU copy).
+  ctx.drawImage(baseCv, 0, 0, S.W + pad * 2, S.H + pad * 2);
+
+  // 2) Live tick flashes (real quote updates only — no random popping).
+  let flashing = false;
+  if (S.flashes.size) {
+    for (const [y, fl] of S.flashes) {
+      const age = now - fl.t;
+      if (age >= 620) { S.flashes.delete(y); continue; }
+      const t = S.tileByY.get(y);
+      if (!t) { S.flashes.delete(y); continue; }
+      flashing = true;
+      const r = Math.min(2.5, Math.min(t.w, t.h) * 0.06);
+      const a = (1 - age / 620) * 0.62;
+      ctx.strokeStyle = fl.dir > 0 ? `rgba(190,255,210,${a})` : `rgba(255,205,205,${a})`;
+      ctx.lineWidth = 1.8;
+      roundRect(ctx, t.x + 0.9, t.y + 0.9, t.w - 1.8, t.h - 1.8, r);
+      ctx.stroke();
+    }
   }
 
-  // hover / pin outline
+  // 3) Hover / pin outline (?full=1).
   const hi = S.hover || S.pinned;
   if (hi) {
     ctx.strokeStyle = 'rgba(255,255,255,.92)';
     ctx.lineWidth = 1.8;
-    roundRect(hi.x + 0.9, hi.y + 0.9, hi.w - 1.8, hi.h - 1.8, 2);
+    roundRect(ctx, hi.x + 0.9, hi.y + 0.9, hi.w - 1.8, hi.h - 1.8, 2);
     ctx.stroke();
     ctx.strokeStyle = 'rgba(0,0,0,.5)';
     ctx.lineWidth = 1;
-    roundRect(hi.x - 0.5, hi.y - 0.5, hi.w + 1, hi.h + 1, 2.5);
+    roundRect(ctx, hi.x - 0.5, hi.y - 0.5, hi.w + 1, hi.h + 1, 2.5);
     ctx.stroke();
   }
 
+  ctx.restore();
+
   S.dirty = false;
-  if (flashing) requestDraw();
+  if (!document.hidden && SCENE_STATE.current === 'heatmap' && (flashing || ambient)) requestDraw();
+}
+
+function showScene(name) {
+  const prev = SCENE_STATE.current;
+  SCENE_STATE.current = name;
+  SCENE_STATE.lastSwitch = performance.now();
+  if (SCENE_STATE.fadeTimer) { clearTimeout(SCENE_STATE.fadeTimer); SCENE_STATE.fadeTimer = 0; }
+  if (name === 'heatmap' || !sceneEngine) {
+    sceneCv.classList.remove('show');
+    requestDraw();
+    if (prev !== 'heatmap' && sceneEngine) {
+      // Keep rendering & playing the outgoing scene until the dissolve completes
+      // so videos/clouds/waves NEVER freeze mid-transition into the heatmap.
+      SCENE_STATE.fadeOut = prev;
+      ensureSceneLoop();
+      SCENE_STATE.fadeTimer = setTimeout(() => {
+        SCENE_STATE.fadeTimer = 0;
+        if (SCENE_STATE.current !== 'heatmap') return;
+        SCENE_STATE.fadeOut = null;
+        if (SCENE_STATE.sceneRaf) { cancelAnimationFrame(SCENE_STATE.sceneRaf); SCENE_STATE.sceneRaf = 0; }
+        if (sceneEngine.setActive) sceneEngine.setActive('heatmap', 0, false);
+      }, FADE_MS + 150);
+    } else {
+      SCENE_STATE.fadeOut = null;
+      if (SCENE_STATE.sceneRaf) { cancelAnimationFrame(SCENE_STATE.sceneRaf); SCENE_STATE.sceneRaf = 0; }
+      if (sceneEngine && sceneEngine.setActive) sceneEngine.setActive('heatmap', 0, false);
+    }
+    return;
+  }
+  SCENE_STATE.fadeOut = null;
+  if (sceneEngine.setActive) {
+    // Include fade-out duration (+small buffer) so video never hits end before invisible
+    const visibleMs = (SCENE_DUR_MS[name] || BASE_HEATMAP_MS) + (LOCK_SCENE ? 0 : FADE_MS + 400);
+    sceneEngine.setActive(name, visibleMs, !!LOCK_SCENE);
+  }
+  SCENE_STATE.sceneStart = performance.now();
+  sceneCv.classList.add('show');
+  ensureSceneLoop();
+}
+
+function stepScene(delta) {
+  if (!sceneEngine) return;
+  SCENE_STATE.idx = (SCENE_STATE.idx + delta + PLAYLIST.length) % PLAYLIST.length;
+  const next = PLAYLIST[SCENE_STATE.idx];
+  showScene(sceneEngine.isReady(next) ? next : 'heatmap');
+}
+
+function ensureSceneLoop() {
+  if (SCENE_STATE.sceneRaf || !sceneEngine || document.hidden) return;
+  const tick = now => {
+    SCENE_STATE.sceneRaf = 0;
+    if (document.hidden) return;
+    const active = SCENE_STATE.current !== 'heatmap' ? SCENE_STATE.current : SCENE_STATE.fadeOut;
+    if (!active) return;
+    sceneEngine.render(active, (now - SCENE_STATE.sceneStart) * 0.001);
+    SCENE_STATE.sceneRaf = requestAnimationFrame(tick);
+  };
+  SCENE_STATE.sceneRaf = requestAnimationFrame(tick);
 }
 
 let rafPending = false;
 function requestDraw() {
-  if (rafPending) return;
+  if (rafPending || document.hidden) return;
   rafPending = true;
   requestAnimationFrame(() => { rafPending = false; draw(); });
 }
@@ -584,16 +827,17 @@ function showTip(t, mx, my) {
   const pct = q ? displayPct(q) : null;
   const px = q ? displayPrice(q) : null;
   const cls = pct == null ? 'flat' : pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat';
-  const chg = q && q.pc ? (px - q.pc) : null;
+  const chgRaw = q && q.pc ? (px - q.pc) : null;
+  const chg = chgRaw != null && Math.abs(chgRaw) < 0.005 ? 0 : chgRaw;
   const ext = q && q.ep != null && q.et > q.t && (S.session === 'PRE' || S.session === 'POST');
   const tradeTs = q ? (ext ? q.et : q.t) : 0;
 
   tip.innerHTML = `
-    <div class="head"><span class="sym">${st.s}</span><span class="ex">${q?.ex || ''}</span></div>
+    <div class="head"><span class="sym">${escapeHtml(st.s)}</span><span class="ex">${escapeHtml(q?.ex || '')}</span></div>
     <div class="name">${escapeHtml(st.n)}</div>
     <div class="px">
       <span class="price">${q ? fmtPrice(px) : 'no data'}</span>
-      ${q && pct != null ? `<span class="chg ${cls}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)} (${pct >= 0 ? '+' : ''}${pct.toFixed(2)}%)</span>` : ''}
+      ${q && pct != null ? `<span class="chg ${cls}">${chg != null ? (chg > 0 ? '+' : '') + chg.toFixed(2) + ' ' : ''}(${fmtPct(pct, 2)})</span>` : ''}
     </div>
     <div class="grid">
       <span class="k">Prev close</span><span class="v">${q?.pc ? fmtPrice(q.pc) : '—'}</span>
@@ -632,18 +876,25 @@ cv.addEventListener('click', e => {
   if (SCREENSAVER) return;
   const t = tileAt(e.clientX, e.clientY);
   if (S.pinned && S.pinned === t) { S.pinned = null; S.hover = t; }
-  else if (t) { S.pinned = t; S.hover = t; showTip(t, e.clientX, e.clientY); }
+  else if (t) { S.pinned = t; S.hover = t; S.pinPos = { x: e.clientX, y: e.clientY }; showTip(t, e.clientX, e.clientY); }
   else { S.pinned = null; S.hover = null; hideTip(); }
   requestDraw();
 });
 window.addEventListener('keydown', e => {
   const k = e.key.toLowerCase();
   if (k === 'f') { toggleFullscreen(); }
-  else if (k === 'h') { S.chromeHidden = !S.chromeHidden; document.body.classList.toggle('pinned', !S.chromeHidden && false); document.body.classList.toggle('hidechrome', S.chromeHidden); wake(true); }
+  else if (k === 'h') {
+    S.chromeHidden = !S.chromeHidden;
+    if (S.chromeHidden) { clearTimeout(wakeTimer); document.body.classList.remove('awake'); }
+    else wake();
+  }
   else if (k === 'm') { S.capExp = S.capExp === 1 ? 0.8 : 1; buildLayout(); requestDraw(); }
   else if (k === 'l') { S.showLabels = !S.showLabels; buildLayout(); requestDraw(); }
   else if (k === 'i') { toggleInfo(); }
   else if (k === 'escape') { S.pinned = null; S.hover = null; hideTip(); document.getElementById('info').classList.remove('show'); requestDraw(); }
+  else if (SCREENSAVER && sceneEngine && k === ' ') { e.preventDefault(); SCENE_STATE.paused = !SCENE_STATE.paused; }
+  else if (SCREENSAVER && sceneEngine && e.key === 'ArrowRight') { stepScene(1); }
+  else if (SCREENSAVER && sceneEngine && e.key === 'ArrowLeft') { stepScene(-1); }
 });
 
 /* ------------------------------------------------------------------ */
@@ -716,12 +967,18 @@ function updateHud() {
   document.getElementById('count').textContent =
     S.ready < S.total ? `${S.ready}/${S.total} quotes` : `${shown} stocks`;
   document.getElementById('iTrade').textContent = S.newestTrade ? etShort.format(new Date(S.newestTrade * 1000)) + ' ET' : '—';
+  document.getElementById('iShown').textContent = `${shown} / ${S.total}`;
   document.getElementById('iReady').textContent = `${S.ready} / ${S.total}`;
-  document.getElementById('rate').textContent =
-    S.session === 'REGULAR' ? '5 s' : S.session === 'CLOSED' ? 'idle' : '15 s';
+  const baseSweep = S.sweepSeconds || 5;
+  const ratio = baseSweep / 5;
+  const extSweep = Math.round(Math.max(5, 15 * ratio));
+  const rateLbl = S.session === 'REGULAR' ? `${baseSweep} s` : S.session === 'CLOSED' ? 'idle' : `${extSweep} s`;
+  document.getElementById('rate').textContent = rateLbl;
   document.getElementById('iRate').textContent = S.session === 'REGULAR'
-    ? `${S.total} quotes / 5 s`
-    : S.session === 'CLOSED' ? 'idle — last real prices' : '15 s';
+    ? `${S.total} quotes / ${baseSweep} s`
+    : S.session === 'CLOSED' ? 'idle — last real prices' : `${extSweep} s`;
+  const cadenceEl = document.getElementById('iCadence');
+  if (cadenceEl) cadenceEl.textContent = `${baseSweep} seconds`;
   const prog = document.getElementById('progress');
   const p = S.total ? S.ready / S.total : 0;
   prog.style.width = (p * 100).toFixed(1) + '%';
@@ -738,13 +995,20 @@ const bootMsg = document.getElementById('bootMsg');
 const bootFill = document.getElementById('bootFill');
 const bootErr = document.getElementById('bootErr');
 
+let pollTimer = null;
+let pollInFlight = false;
+
 async function poll() {
-  if (document.hidden) { schedule(); return; }
+  if (document.hidden || pollInFlight) { schedule(); return; }
+  pollInFlight = true;
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  let immediate = false;
   try {
-    const r = await fetch(`${API_BASE}api/heatmap?since=${S.seq}`, { cache: 'no-store' });
+    const r = await fetch(apiUrl(`api/heatmap?since=${S.seq}`), { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json();
-    applyData(d);
+    immediate = applyData(d) === true;
     S.lastFetchOk = Date.now();
     document.getElementById('offline').classList.remove('show');
   } catch (err) {
@@ -754,18 +1018,27 @@ async function poll() {
     } else {
       bootErr.textContent = 'Cannot reach the market data service. Retrying…';
     }
+  } finally {
+    pollInFlight = false;
   }
-  schedule();
+  schedule(immediate ? 50 : undefined);
 }
-function schedule() {
+function schedule(delayOverride) {
+  clearTimeout(pollTimer);
   const base = POLL_MS[S.session] || POLL_MS.CLOSED;
-  S.pollMs = S.ready < S.total ? 1000 : base;
-  setTimeout(poll, S.pollMs);
+  S.pollMs = delayOverride !== undefined ? delayOverride : (S.ready < S.total ? 1000 : base);
+  pollTimer = setTimeout(poll, S.pollMs);
 }
 
 function applyData(d) {
   const full = !!d.universe;
-  if (full || d.seq < S.seq) {
+  if (!full && d.seq < S.seq) {
+    // Server restarted with a lower sequence: keep existing screen intact and
+    // request a fresh full snapshot immediately instead of wiping to blank.
+    S.seq = 0;
+    return true;
+  }
+  if (full) {
     S.universe = d.universe || [];
     S.quotes.clear();
     S.seq = 0;
@@ -775,14 +1048,15 @@ function applyData(d) {
   S.ready = d.ready;
   S.newestTrade = d.newestTrade;
   S.serverOffset = d.serverTime * 1000 - Date.now();
+  if (d.engine && Number.isFinite(d.engine.sweepSeconds)) S.sweepSeconds = d.engine.sweepSeconds;
 
   const now = performance.now();
   let changed = 0;
   for (const q of d.quotes) {
     const prev = S.quotes.get(q.y);
     if (prev && prev.p !== q.p) {
-      const t = S.tiles.find(x => x.st.y === q.y);
-      if (t && t.w > 22) S.flashes.set(t.st.s, { t: now, dir: q.p > prev.p ? 1 : -1 });
+      const t = S.tileByY.get(q.y);
+      if (t && t.w > 22) S.flashes.set(q.y, { t: now, dir: q.p > prev.p ? 1 : -1 });
     }
     S.quotes.set(q.y, q);
     changed++;
@@ -791,23 +1065,20 @@ function applyData(d) {
 
   if (full) { buildLayout(); }
   else if (changed) {
-    // typography only depends on the label string length; refresh cheaply
+    // Re-run typography only when a quote first arrives or label length changes.
     for (const t of S.tiles) {
       const q = S.quotes.get(t.st.y);
       if (!q) continue;
-      if (t.mode === 4 && t.pxSize) {
-        const p = displayPct(q);
-        const short = p == null ? '—' : (p >= 0 ? '+' : '') + p.toFixed(1) + '%';
-        if (short.length !== t.priceLen) typeTile(t);
+      if (t.mode === 4) {
+        const short = fmtPct(displayPct(q), 1);
+        if (!t.pxSize || short.length !== t.priceLen) typeTile(t);
         continue;
       }
-      if (t.mode === 4) continue;
       const pct = displayPct(q);
-      const label = t.labelIsPct
-        ? (pct == null ? '—' : (pct >= 0 ? '+' : '') + pct.toFixed(2) + '%')
-        : fmtPrice(displayPrice(q));
-      if (label.length !== t.priceLen) typeTile(t);
+      const label = t.labelIsPct ? fmtPct(pct, 2) : fmtPrice(displayPrice(q));
+      if (t.mode === 0 || t.mode === 1 || label.length !== t.priceLen) typeTile(t);
     }
+    S.baseDirty = true;
   }
 
   if (!S.booted) {
@@ -822,8 +1093,10 @@ function applyData(d) {
     }
   }
   updateHud();
-  if (S.hover) showTip(S.hover, mouse.x, mouse.y);
+  if (S.pinned) showTip(S.pinned, S.pinPos.x, S.pinPos.y);
+  else if (S.hover) showTip(S.hover, mouse.x, mouse.y);
   requestDraw();
+  return false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -838,21 +1111,34 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     // Nothing is being drawn — stop both the poll loop and the wake lock.
     if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+    if (SCENE_STATE.sceneRaf) { cancelAnimationFrame(SCENE_STATE.sceneRaf); SCENE_STATE.sceneRaf = 0; }
   } else {
     acquireWakeLock();
     poll();
+    if (SCENE_STATE.current !== 'heatmap' || SCENE_STATE.fadeOut) ensureSceneLoop();
+    else requestDraw();
   }
 });
+if (reducedMotionMQ && reducedMotionMQ.addEventListener) {
+  reducedMotionMQ.addEventListener('change', () => { resize(); requestDraw(); });
+}
 window.addEventListener('pagehide', () => {
   if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
 });
 
 resize();
+if (SCREENSAVER && sceneEngine && SCENE_STATE.current !== 'heatmap') {
+  showScene(SCENE_STATE.current);
+}
 poll();
+setInterval(() => {
+  if (SCREENSAVER && sceneEngine && !SCENE_STATE.paused && !document.hidden && S.booted) {
+    if (performance.now() - SCENE_STATE.lastSwitch >= currentDurMs()) stepScene(1);
+  }
+}, 500);
 setInterval(() => { if (S.flashes.size) requestDraw(); }, 120);
 // session label can flip without a server round-trip
 setInterval(() => {
-  const et = new Date(Date.now() + S.serverOffset);
   updateHud();
 }, 30000);
 

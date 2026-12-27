@@ -68,14 +68,16 @@ def clamp_rate(v):
 
 def saved_rate():
     try:
-        return clamp_rate(open(RATE_PATH).read().strip())
+        with open(RATE_PATH, encoding="utf-8") as fh:
+            return clamp_rate(fh.read().strip())
     except Exception:  # noqa: BLE001
         return None
 
 
 def persist_rate(value):
     try:
-        open(RATE_PATH, "w").write(str(value))
+        with open(RATE_PATH, "w", encoding="utf-8") as fh:
+            fh.write(str(value))
     except Exception:  # noqa: BLE001
         pass
 
@@ -133,6 +135,9 @@ def market_holidays(year):
             return d + timedelta(days=1)
         return d
     hol.add(obs(datetime(year, 1, 1)).date())
+    next_ny = obs(datetime(year + 1, 1, 1)).date()
+    if next_ny.year == year:
+        hol.add(next_ny)                                # Dec 31 observed NYD
     hol.add(nth_weekday(year, 1, 0, 3).date())          # MLK
     hol.add(nth_weekday(year, 2, 0, 3).date())          # Presidents
     hol.add((easter(year) - timedelta(days=2)).date())  # Good Friday
@@ -167,6 +172,7 @@ class Engine:
     def __init__(self):
         self.lock = threading.RLock()
         self.seq = 0
+        self.universe_seq = 0
         self.universe = []          # ordered by market cap desc
         self.quotes = {}            # ysymbol -> quote dict
         self.failures = {}
@@ -192,28 +198,50 @@ class Engine:
         stale = True
         if os.path.exists(path):
             try:
-                payload = json.load(open(path))
-                stale = time.time() - payload.get("built", 0) > UNIVERSE_TTL
-                if not stale:
-                    self.universe = payload["stocks"]
-            except Exception:  # noqa: BLE001
+                with open(path, encoding="utf-8") as fh:
+                    payload = json.load(fh)
+                stocks = payload.get("stocks") or []
+                if stocks:
+                    self.universe = stocks
+                    stale = time.time() - payload.get("built", 0) > UNIVERSE_TTL
+            except Exception as exc:  # noqa: BLE001
+                log("universe load failed:", exc)
                 stale = True
-        if stale or not self.universe:
+        if not self.universe:
             try:
                 self.universe = build_universe.build(limit=1000, verbose=False)["stocks"]
             except Exception as exc:  # noqa: BLE001
                 log("universe build failed:", exc)
-                if os.path.exists(path):
-                    self.universe = json.load(open(path))["stocks"]
         for i, s in enumerate(self.universe):
             s["rank"] = i
-        log(f"universe loaded: {len(self.universe)} stocks")
+        self._universe_stale = stale
+        log(f"universe loaded: {len(self.universe)} stocks" + (" (refresh queued)" if stale else ""))
+
+    def refresh_universe_async(self):
+        if not getattr(self, "_universe_stale", False):
+            return
+        def _run():
+            try:
+                stocks = build_universe.build(limit=1000, verbose=False)["stocks"]
+                if stocks:
+                    for i, s in enumerate(stocks):
+                        s["rank"] = i
+                    with self.lock:
+                        self.universe = stocks
+                        self.seq += 1
+                        self.universe_seq = self.seq
+                    self._universe_stale = False
+                    log(f"universe refreshed: {len(stocks)} stocks")
+            except Exception as exc:  # noqa: BLE001
+                log("background universe refresh failed:", exc)
+        threading.Thread(target=_run, daemon=True, name="universe-refresh").start()
 
     def load_cache(self):
         if not os.path.exists(CACHE_PATH):
             return
         try:
-            cache = json.load(open(CACHE_PATH))
+            with open(CACHE_PATH, encoding="utf-8") as fh:
+                cache = json.load(fh)
             if time.time() - cache.get("saved", 0) > 36 * 3600:
                 return
             with self.lock:
@@ -235,7 +263,8 @@ class Engine:
             with self.lock:
                 payload = {"saved": time.time(), "quotes": self.quotes}
             tmp = CACHE_PATH + ".tmp"
-            json.dump(payload, open(tmp, "w"))
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh)
             os.replace(tmp, CACHE_PATH)
         except Exception as exc:  # noqa: BLE001
             log("cache save failed:", exc)
@@ -420,8 +449,9 @@ class Engine:
     def snapshot(self, since=0):
         with self.lock:
             state = session_state()
+            send_universe = (since == 0) or (since < self.universe_seq)
             stocks = []
-            if since == 0:
+            if send_universe:
                 stocks = [{
                     "s": s["symbol"], "y": s["y"], "n": s["name"],
                     "sec": s["sector"], "ind": s["industry"],
@@ -434,7 +464,7 @@ class Engine:
                 if not q:
                     continue
                 newest = max(newest, q.get("t") or 0)
-                if q["seq"] > since:
+                if send_universe or q["seq"] > since:
                     changed.append(dict(q, y=s["y"]))
             ready = sum(1 for s in self.universe if s["y"] in self.quotes)
             return {
@@ -445,7 +475,7 @@ class Engine:
                 "total": len(self.universe) - len(self.dropped),
                 "ready": ready,
                 "newestTrade": newest,
-                "universe": stocks if since == 0 else None,
+                "universe": stocks if send_universe else None,
                 "quotes": changed,
                 "engine": {
                     "sweepSeconds": self.effective_sweep(),
@@ -468,8 +498,9 @@ ENGINE = Engine()
 # --------------------------------------------------------------------------
 MIME = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
         ".css": "text/css; charset=utf-8", ".json": "application/json",
-        ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
-        ".woff2": "font/woff2"}
+        ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg", ".webp": "image/webp", ".mp4": "video/mp4",
+        ".webm": "video/webm", ".ico": "image/x-icon", ".woff2": "font/woff2"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -558,29 +589,63 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/api/heatmap":
                 qs = urllib.parse.parse_qs(parsed.query)
-                since = int(qs.get("since", ["0"])[0])
+                try:
+                    since = max(0, int(qs.get("since", ["0"])[0]))
+                except ValueError:
+                    return self._send(400, json.dumps({"ok": False, "error": "invalid since"}))
                 body = json.dumps(ENGINE.snapshot(since), separators=(",", ":"))
                 return self._send(200, body, extra={"Cache-Control": "no-store"})
             if path == "/api/status":
                 snap = ENGINE.snapshot(2 ** 62)
+                snap["universe"] = None
+                snap["quotes"] = []
                 return self._send(200, json.dumps(snap, separators=(",", ":")),
                                   extra={"Cache-Control": "no-store"})
             if path in ("/", "/index.html"):
                 path = "/index.html"
-            fp = os.path.normpath(os.path.join(HERE, "public", path.lstrip("/")))
-            if not fp.startswith(os.path.join(HERE, "public")) or not os.path.isfile(fp):
+            pub = os.path.normpath(os.path.join(HERE, "public"))
+            fp = os.path.normpath(os.path.join(pub, path.lstrip("/")))
+            if os.path.commonpath([pub, fp]) != pub or not os.path.isfile(fp):
                 return self._send(404, "not found", "text/plain")
-            ext = os.path.splitext(fp)[1]
+            ext = os.path.splitext(fp)[1].lower()
+            ctype = MIME.get(ext, "application/octet-stream")
             with open(fp, "rb") as fh:
                 data = fh.read()
-            return self._send(200, data, MIME.get(ext, "application/octet-stream"),
-                              {"Cache-Control": "no-cache"})
+            rng = self.headers.get("Range")
+            if rng and rng.startswith("bytes="):
+                total = len(data)
+                try:
+                    spec = rng[6:].split(",")[0].strip()
+                    s_part, e_part = spec.split("-", 1)
+                    start = int(s_part) if s_part else max(0, total - int(e_part))
+                    end = int(e_part) if (s_part and e_part) else total - 1
+                    end = min(end, total - 1)
+                    if 0 <= start <= end < total:
+                        chunk = data[start:end + 1]
+                        self.send_response(206)
+                        self.send_header("Content-Type", ctype)
+                        self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Length", str(len(chunk)))
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.end_headers()
+                        try:
+                            self.wfile.write(chunk)
+                        except (BrokenPipeError, ConnectionResetError):
+                            pass
+                        return
+                except Exception:  # noqa: BLE001
+                    pass
+            return self._send(200, data, ctype,
+                              {"Cache-Control": "no-cache", "Accept-Ranges": "bytes"})
         except Exception:  # noqa: BLE001
             traceback.print_exc()
             return self._send(500, "internal error", "text/plain")
 
 
 def main():
+    ENGINE.refresh_universe_async()
     t = threading.Thread(target=ENGINE.run, daemon=True, name="quote-engine")
     t.start()
     httpd = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)

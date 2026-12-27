@@ -14,7 +14,9 @@ const pick = a => a[Math.floor(Math.random() * a.length)];
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), {
   status,
   headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store',
-             'Access-Control-Allow-Origin': '*' },
+             'Access-Control-Allow-Origin': '*',
+             'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+             'Access-Control-Allow-Headers': 'Content-Type' },
 });
 
 /* ---------------- US eastern session calendar ---------------- */
@@ -48,22 +50,27 @@ function easter(year) {
 }
 function holidays(year) {
   const set = new Set();
-  const obs = (month, day) => {
-    const d = new Date(Date.UTC(year, month - 1, day));
-    if (d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 2);
+  const obs = (y, month, day) => {
+    const d = new Date(Date.UTC(y, month - 1, day));
+    if (d.getUTCDay() === 6) d.setUTCDate(d.getUTCDate() - 1);
     if (d.getUTCDay() === 0) d.setUTCDate(d.getUTCDate() + 1);
-    return `${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+    return d;
   };
+  const fmt = d => `${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
   const add = (month, day) => set.add(`${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+  const addDate = d => { if (d.getUTCFullYear() === year) set.add(fmt(d)); };
+  addDate(obs(year, 1, 1));
+  addDate(obs(year + 1, 1, 1));
   add(1, nthWeekday(year, 1, 1, 3));
   add(2, nthWeekday(year, 2, 1, 3));
   const e = easter(year);
-  add(e.month, e.day - 2);                       // Good Friday
+  addDate(new Date(Date.UTC(year, e.month - 1, e.day - 2)));  // Good Friday
   add(5, lastWeekday(year, 5, 1));
-  set.add(obs(6, 19)); set.add(obs(7, 4));
+  addDate(obs(year, 6, 19));
+  addDate(obs(year, 7, 4));
   add(9, nthWeekday(year, 9, 1, 1));
   add(11, nthWeekday(year, 11, 4, 4));
-  set.add(obs(12, 25)); set.add(obs(1, 1));
+  addDate(obs(year, 12, 25));
   return set;
 }
 function sessionState() {
@@ -83,14 +90,15 @@ function etString() {
 }
 
 /* ---------------- quote parsing ---------------- */
-function parseQuote(meta) {
+function parseQuote(resp) {
+  const meta = resp && resp.meta;
   if (!meta || meta.regularMarketPrice == null) return null;
   const price = Number(meta.regularMarketPrice);
   const prev = meta.previousClose ?? meta.chartPreviousClose;
   const ts = Number(meta.regularMarketTime || 0);
   let dp = meta.regularMarketChangePercent;
   if (dp == null && prev) dp = (price / Number(prev) - 1) * 100;
-  return {
+  const q = {
     p: Math.round(price * 1e4) / 1e4,
     pc: prev ? Math.round(Number(prev) * 1e4) / 1e4 : null,
     t: ts,
@@ -100,6 +108,20 @@ function parseQuote(meta) {
     v: meta.regularMarketVolume ?? null,
     dp: dp == null ? null : Math.round(Number(dp) * 1000) / 1000,
   };
+  try {
+    const stamps = resp.timestamp || [];
+    const closes = (resp.indicators && resp.indicators.quote && resp.indicators.quote[0] && resp.indicators.quote[0].close) || [];
+    for (let i = Math.min(stamps.length, closes.length) - 1; i >= 0; i--) {
+      if (closes[i] != null) {
+        if (stamps[i] > ts + 30) {
+          q.ep = Math.round(Number(closes[i]) * 1e4) / 1e4;
+          q.et = Math.floor(Number(stamps[i]));
+        }
+        break;
+      }
+    }
+  } catch (_) {}
+  return q;
 }
 
 /* ---------------- the Durable Object ---------------- */
@@ -146,7 +168,7 @@ export class HeatmapEngine {
 
   async fetchChunk(symbols) {
     const host = pick(HOSTS);
-    const url = `https://${host}/v7/finance/spark?symbols=${symbols.join(',')}`
+    const url = `https://${host}/v7/finance/spark?symbols=${symbols.map(encodeURIComponent).join(',')}`
               + '&range=1d&interval=5m&includePrePost=true';
     const res = await fetch(url, {
       headers: { 'User-Agent': pick(UA), 'Accept': 'application/json,text/plain,*/*' },
@@ -159,7 +181,7 @@ export class HeatmapEngine {
     const out = [];
     for (const item of results) {
       const resp = item.response && item.response[0];
-      const q = parseQuote(resp && resp.meta);
+      const q = parseQuote(resp);
       if (q) out.push([item.symbol, q]);
     }
     return out;
@@ -186,6 +208,15 @@ export class HeatmapEngine {
     this.lastSweep = now;
   }
 
+  nextDelayMs() {
+    const ratio = this.sweepSeconds / 5;
+    const state = sessionState();
+    const seconds = state === 'REGULAR' ? this.sweepSeconds
+      : (state === 'PRE' || state === 'POST') ? Math.max(5, 15 * ratio)
+      : Math.max(15, 60 * ratio);
+    return Math.round(seconds * 1000);
+  }
+
   async alarm() {
     try {
       await this.ready();
@@ -194,7 +225,7 @@ export class HeatmapEngine {
       this.errors += 1;
       this.lastError = String(e && e.message || e).slice(0, 90);
     } finally {
-      await this.storage.setAlarm(Date.now() + this.sweepSeconds * 1000);
+      await this.storage.setAlarm(Date.now() + this.nextDelayMs());
     }
   }
 
@@ -252,11 +283,18 @@ export class HeatmapEngine {
     const was = this.sweepSeconds;
     this.sweepSeconds = Math.round(v * 100) / 100;
     await this.storage.put('rate', this.sweepSeconds);
-    await this.storage.setAlarm(Date.now() + this.sweepSeconds * 1000);
+    await this.storage.setAlarm(Date.now() + this.nextDelayMs());
     return json({ ok: true, was, sweep: this.sweepSeconds });
   }
 
   async fetch(request) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+      } });
+    }
     const url = new URL(request.url);
     await this.ready();
     await this.ensureAlarm();
@@ -264,9 +302,10 @@ export class HeatmapEngine {
       return this.control(request, url);
     }
     if (url.pathname === '/api/heatmap' || url.pathname === '/api/status') {
+      const rawSince = Number(url.searchParams.get('since') || 0);
       const since = url.pathname === '/api/status'
         ? Number.MAX_SAFE_INTEGER
-        : Number(url.searchParams.get('since') || 0);
+        : (Number.isFinite(rawSince) && rawSince >= 0 ? Math.floor(rawSince) : 0);
       return json(this.snapshot(since));
     }
     return new Response('not found', { status: 404 });

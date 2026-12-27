@@ -9,7 +9,7 @@
 <style>
   :root{
     --bg:#07090b;
-    --panel:rgba(14,17,20,.92);
+    --panel:rgba(11,14,17,.96);
     --line:rgba(255,255,255,.10);
     --txt:#e8edf2;
     --dim:#8b97a3;
@@ -33,6 +33,11 @@
   body.screensaver .chrome{display:none !important;}
   #stage{position:fixed;inset:0;}
   canvas{display:block;width:100%;height:100%;}
+  #sceneCv{
+    position:fixed;inset:0;opacity:0;pointer-events:none;
+    transition:opacity 2.4s cubic-bezier(0.45, 0, 0.55, 1);
+  }
+  #sceneCv.show{opacity:1;}
 
   /* ---------- auto-hiding chrome ---------- */
   .chrome{
@@ -182,7 +187,7 @@
 </style>
 </head>
 <body>
-  <div id="stage"><canvas id="cv"></canvas></div>
+  <div id="stage"><canvas id="cv"></canvas><canvas id="sceneCv"></canvas></div>
 
   <div id="progress"></div>
 
@@ -207,6 +212,7 @@
   <div id="info" class="chrome">
     <h4>Live market data</h4>
     <div class="row"><span>Last trade (feed)</span><b id="iTrade">—</b></div>
+    <div class="row"><span>Tiles shown</span><b id="iShown">—</b></div>
     <div class="row"><span>Quotes loaded</span><b id="iReady">—</b></div>
     <div class="row"><span>Refresh</span><b id="iRate">—</b></div>
     <hr>
@@ -214,7 +220,7 @@
     <div class="src">
       Tile area ∝ market capitalisation (mildly compressed so small caps stay legible).<br>
       Colour = daily % move vs previous close. Label = ticker + <b style="color:#c3ccd5">real last price</b>.<br>
-      All 1,000 quotes are re-fetched every <b style="color:#c3ccd5">5 seconds</b> while the market is open.
+      All 1,000 quotes are re-fetched every <b id="iCadence" style="color:#c3ccd5">5 seconds</b> while the market is open.
       Outside market hours the last real prices stay on screen.
     </div>
     <hr>
@@ -254,6 +260,7 @@
   </div>
 
 <script src="logos.js"></script>
+<script src="scenes.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

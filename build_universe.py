@@ -36,7 +36,7 @@ SP500_URL = ("https://raw.githubusercontent.com/datasets/s-and-p-500-companies/"
              "main/data/constituents.csv")
 
 
-def http_get(url, timeout=45, tries=3):
+def http_get(url, timeout=20, tries=2):
     last = None
     for i in range(tries):
         try:
@@ -53,8 +53,8 @@ def http_get(url, timeout=45, tries=3):
 # --------------------------------------------------------------------------
 BAD_NAME = re.compile(
     r"(warrant|\bunits?\b|\brights?\b|preferred|preference|depositary|"
-    r"\bnotes?\b|\bbonds?\b|debenture|when issued|ex-distributed|"
-    r"\bfund\b|\betf\b|\betn\b|royalty trust|% )", re.I)
+    r"\bnotes?\b|\bbonds?\b|debenture|\bzones\b|\bstrats\b|when issued|ex-distributed|"
+    r"\bfund\b|\betf\b|\betn\b|royalty trust|trust for .*\bseries\b|% )", re.I)
 GOOD_NAME = re.compile(r"(american depositary|common units representing)", re.I)
 SYMBOL_OK = re.compile(r"^[A-Z]{1,5}(?:[./-][A-Z]{1,2})?$")
 
@@ -499,18 +499,23 @@ def build(limit=1000, verbose=True):
     raw_path = os.path.join(DATA, "nasdaq_universe_raw.json")
     try:
         rows = json.loads(http_get(NASDAQ_URL).decode())["data"]["rows"]
-        json.dump(rows, open(raw_path, "w"))
+        with open(raw_path, "w", encoding="utf-8") as fh:
+            json.dump(rows, fh)
     except Exception as exc:  # noqa: BLE001
         print("NASDAQ screener unavailable, using cache:", exc)
-        rows = json.load(open(raw_path))
+        with open(raw_path, encoding="utf-8") as fh:
+            rows = json.load(fh)
 
     gics = {}
+    gics_path = os.path.join(DATA, "sp500_gics.csv")
     try:
         csv_text = http_get(SP500_URL).decode()
-        open(os.path.join(DATA, "sp500_gics.csv"), "w").write(csv_text)
+        with open(gics_path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(csv_text.replace("\r\n", "\n"))
     except Exception as exc:  # noqa: BLE001
         print("S&P GICS list unavailable, using cache:", exc)
-        csv_text = open(os.path.join(DATA, "sp500_gics.csv")).read()
+        with open(gics_path, encoding="utf-8") as fh:
+            csv_text = fh.read()
     for r in csv.DictReader(csv_text.splitlines()):
         gics[r["Symbol"].strip().upper().replace(".", "-")] = (
             GICS_MAP.get(r["GICS Sector"].strip(), r["GICS Sector"].strip()),
@@ -551,7 +556,10 @@ def build(limit=1000, verbose=True):
     payload = {"built": time.time(), "source": "NASDAQ screener + S&P GICS",
                "stocks": out}
     path = os.path.join(DATA, "universe.json")
-    json.dump(payload, open(path, "w"))
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+    os.replace(tmp, path)
     if verbose:
         from collections import Counter
         print(f"universe: {len(out)} stocks -> {path}")
