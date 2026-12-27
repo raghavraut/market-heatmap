@@ -38,7 +38,7 @@ os.makedirs(DATA, exist_ok=True)
 
 PORT = int(os.environ.get("PORT", "8080"))
 CHUNK = 20                                  # spark API hard limit: 20 symbols
-SWEEP_REGULAR = float(os.environ.get("SWEEP", "5"))    # full-universe refresh, seconds
+SWEEP_REGULAR = float(os.environ.get("SWEEP", "2"))    # full-universe refresh, seconds
 SWEEP_EXT = 15.0                            # pre / post market
 SWEEP_CLOSED = 60.0
 WORKERS = int(os.environ.get("WORKERS", "8"))  # concurrent quote batches
@@ -413,7 +413,7 @@ class Engine:
             while not self.stop.is_set():
                 t0 = time.time()
                 sweep = self.effective_sweep()
-                ratio = sweep / SWEEP_REGULAR
+                ratio = sweep / 5.0
                 ext = max(5.0, SWEEP_EXT * ratio)
                 closed = max(15.0, SWEEP_CLOSED * ratio)
                 period_for = {"REGULAR": sweep, "PRE": ext,
@@ -525,8 +525,14 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def _is_local(self):
+        """Allow local-only control endpoint exclusively on direct loopback."""
+        if self.headers.get("X-Forwarded-For") or self.headers.get("CF-Connecting-IP"):
+            return False
+        return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
     def control_rate(self, parsed):
-        """Undocumented rate control: /moveyourass, no token required.
+        """Local-only rate control: /moveyourass (loopback clients only).
 
         Accepts ?sweep=N, ?rate=N, a JSON body {"sweep": N}, or a bare number
         in the body.  Called with no value it simply reports the current rate.
@@ -571,7 +577,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path.rstrip("/") == "/moveyourass":
+        if parsed.path.rstrip("/") == "/moveyourass" and self._is_local():
             return self.control_rate(parsed)
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -583,7 +589,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
-        if parsed.path.rstrip("/") == "/moveyourass":
+        if parsed.path.rstrip("/") == "/moveyourass" and self._is_local():
             return self.control_rate(parsed)
         path = parsed.path
         try:

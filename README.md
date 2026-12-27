@@ -38,8 +38,8 @@ Press `F` for fullscreen if your screensaver setup does not already do it.
 
 ## Refresh rate
 
-Every quote in the universe is re-fetched **every 5 seconds** while the regular
-session is open (15 s pre/post, 60 s when closed). The browser polls every 2 s
+Every quote in the universe is re-fetched **every 2 seconds** while the regular
+session is open (6 s pre/post, 24 s when closed). The browser polls every 2 s
 so a newly fetched price appears promptly. Tiles do not move when prices
 change — only their colour, label and a brief flash change.
 
@@ -48,10 +48,10 @@ Tune with environment variables:
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | `8080` | HTTP port |
-| `SWEEP` | `5` | seconds per full-universe refresh in regular hours |
+| `SWEEP` | `2` | seconds per full-universe refresh in regular hours |
 | `WORKERS` | `8` | concurrent quote requests per sweep |
 
-Example: `PORT=9000 SWEEP=5 python server.py`.
+Example: `PORT=9000 SWEEP=2 python server.py`.
 
 ## Hosting as a webpage
 

@@ -40,7 +40,7 @@ const S = {
   lastFetchOk: 0,
   booted: false,
   pollMs: 2000,
-  sweepSeconds: 5,
+  sweepSeconds: 2,
   targetCount: 0,
 };
 
@@ -49,8 +49,8 @@ const S = {
 const baseCv = document.createElement('canvas');
 const bctx = baseCv.getContext('2d', { alpha: false });
 
-// The server refreshes every quote every 5 s during regular hours.  Poll a
-// little faster than that so a newly fetched tick reaches the screen quickly.
+// The server refreshes every quote every 2 s during regular hours.  Poll at
+// the same pace so a newly fetched tick reaches the screen quickly.
 const API_BASE = window.HEATMAP_API_BASE || '';
 function apiUrl(path) {
   if (!API_BASE) return path;
@@ -969,7 +969,7 @@ function updateHud() {
   document.getElementById('iTrade').textContent = S.newestTrade ? etShort.format(new Date(S.newestTrade * 1000)) + ' ET' : '—';
   document.getElementById('iShown').textContent = `${shown} / ${S.total}`;
   document.getElementById('iReady').textContent = `${S.ready} / ${S.total}`;
-  const baseSweep = S.sweepSeconds || 5;
+  const baseSweep = S.sweepSeconds || 2;
   const ratio = baseSweep / 5;
   const extSweep = Math.round(Math.max(5, 15 * ratio));
   const rateLbl = S.session === 'REGULAR' ? `${baseSweep} s` : S.session === 'CLOSED' ? 'idle' : `${extSweep} s`;

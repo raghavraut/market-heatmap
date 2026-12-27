@@ -151,7 +151,9 @@ export class HeatmapEngine {
       this.quotes.set(y, { ...q, seq });
     }
     this.seq = seq;
-    this.sweepSeconds = Number(await this.storage.get('rate')) || 5;
+    // Fixed server-side refresh (2 s regular); public runtime override removed.
+    this.sweepSeconds = 2;
+    this.storage.delete('rate').catch(() => {});
     this.batches = 0;
     this.fetchedTotal = 0;
     this.errors = 0;
@@ -261,32 +263,6 @@ export class HeatmapEngine {
     };
   }
 
-  async control(request, url) {
-    let value = url.searchParams.get('sweep') || url.searchParams.get('rate')
-             || url.searchParams.get('v');
-    if (value == null && request.method === 'POST') {
-      const text = await request.text();
-      if (text.trim()) {
-        try {
-          const doc = JSON.parse(text);
-          value = doc.sweep ?? doc.rate ?? doc.v ?? doc;
-        } catch (_) {
-          value = text.trim().replace(/^"|"$/g, '');
-        }
-      }
-    }
-    if (value == null) return json({ ok: true, sweep: this.sweepSeconds });
-    const v = Number(value);
-    if (!Number.isFinite(v) || v < 1 || v > 300) {
-      return json({ ok: false, error: 'sweep must be 1..300 seconds' }, 400);
-    }
-    const was = this.sweepSeconds;
-    this.sweepSeconds = Math.round(v * 100) / 100;
-    await this.storage.put('rate', this.sweepSeconds);
-    await this.storage.setAlarm(Date.now() + this.nextDelayMs());
-    return json({ ok: true, was, sweep: this.sweepSeconds });
-  }
-
   async fetch(request) {
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: {
@@ -298,9 +274,6 @@ export class HeatmapEngine {
     const url = new URL(request.url);
     await this.ready();
     await this.ensureAlarm();
-    if (url.pathname.replace(/\/$/, '') === '/moveyourass') {
-      return this.control(request, url);
-    }
     if (url.pathname === '/api/heatmap' || url.pathname === '/api/status') {
       const rawSince = Number(url.searchParams.get('since') || 0);
       const since = url.pathname === '/api/status'
