@@ -49,21 +49,22 @@ Press `F` for fullscreen if your screensaver setup does not already do it.
 
 ## Rotating terminal-character scenes
 
-Rendered in `public/scenes.js` via 2-pass WebGL shaders using native 1:1
-device-pixel monospace glyph atlases (`gl.NEAREST`, auto-sorted by ink density)
-with `16`-tap Catmull-Rom upscaling on media scenes. Scenes keep playing live
-through the entire `2.4 s` `cubic-bezier(0.45, 0, 0.55, 1)` dissolve back into
-the heatmap — video playback is scaled to span the full slot plus fade-out so
-nothing freezes mid-transition.
+Rendered in `public/scenes.js` via WebGL true 2-color ANSI terminal shaders on a
+fixed **`3×5` physical-pixel** monospace grid (`gl.NEAREST`, auto-sorted by ink
+density with a 64-entry `2×3` binary shape-matching LUT). Every pixel is
+strictly `mix(cellBg, cellFg, glyphMask)` with zero continuous video or image
+bleed behind the characters. Scenes keep playing live through the entire `2.4 s`
+`cubic-bezier(0.45, 0, 0.55, 1)` dissolve back into the heatmap — video playback
+is scaled to span the full slot plus fade-out so nothing freezes mid-transition.
 
 Default playlist (`heatmap 30 s → scene 10 s`, repeating):
 
 | Scene | Source | Style |
 |---|---|---|
-| `nyc` | `public/scenes/jpmorgan-nyc.mp4` | Single continuous 270 Park Ave sunset drone shot, hybrid `5×7 px` ASCII (`~1.02×` in rotation, `0.85×` looping when locked) |
-| `coast` | `public/scenes/coastal-waves.mp4` | Rolling turquoise surf & headland (lossless H.264 remux), hybrid `4×6 px` ASCII (`~1.08×` in rotation, `0.45×` looping when locked) |
-| `cloud` | `public/scenes/sunset-cloud.jpg` + `sunset-cloud-mask.png` | Non-repeating 3D billowing sunset cumulonimbus over a locked mountain ridge, hybrid `4×6 px` ASCII |
-| `beach` | Procedural GLSL (`FRAG_BEACH`) | Aerial crescent bay with refracted Stokes waves, swash/backwash, palms, umbrellas, and moored boat, classic `6×9 px` ASCII |
+| `nyc` | `public/scenes/jpmorgan-nyc.mp4` | Single continuous 270 Park Ave sunset drone shot, true `3×5` 2-color ASCII (`~1.02×` in rotation, `0.85×` looping when locked) |
+| `coast` | `public/scenes/coastal-waves.mp4` | Rolling turquoise surf & headland (lossless H.264 remux), true `3×5` 2-color ASCII (`~1.08×` in rotation, `0.45×` looping when locked) |
+| `cloud` | `public/scenes/sunset-cloud.jpg` + `sunset-cloud-mask.png` | Non-repeating 3D billowing sunset cumulonimbus over a locked mountain ridge, `2×3` subcell FBO → true `3×5` 2-color ASCII |
+| `beach` | `public/scenes/beach-waves.mp4` | Optical-flow-smoothed golden-hour cove waves (`1280×720`, `25 fps`, `12.8 s`), true `3×5` 2-color ASCII (`1.0×` in rotation and locked) |
 
 ## Refresh rate
 

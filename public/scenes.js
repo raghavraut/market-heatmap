@@ -5,14 +5,14 @@
      * nyc   — Single continuous 270 Park Ave sunset shot synced to slot duration
      * coast — Real 1276x718 coastal headland & rolling turquoise surf video
      * cloud — Continuous non-repeating sunset cumulonimbus over locked ridge
-     * beach — Natural sunlit aerial crescent bay with refracted Stokes waves
+     * beach — Real optical-flow-smoothed golden-hour cove waves (1280x720, 12.8s)
    ===================================================================== */
 (() => {
 'use strict';
 
-// Classic terminal ASCII character set — sorted automatically by real rendered
-// ink coverage at build time so gradients stay smooth with zero random dither.
-const CHAR_POOL = " .'`^\",:;Il!i><~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+// Classic terminal ASCII character set (includes backslash for diagrid edges) —
+// auto-sorted by rendered ink density & indexed into a 64-entry 2x3 shape LUT.
+const CHAR_POOL = " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
 
 const VERT = `
   attribute vec2 aPos;
@@ -62,292 +62,6 @@ const FRAG_NYC = `
     float lum = dot(c, vec3(0.299, 0.587, 0.114));
     c = mix(vec3(lum), c, 1.16);
     gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
-  }
-`;
-
-// -----------------------------------------------------------------------
-// Pass 1B: Aerial tropical beach — natural, calm, film-graded colors
-// -----------------------------------------------------------------------
-const FRAG_BEACH = `
-  precision highp float;
-  varying vec2 vUv;
-  uniform vec2 uVpRes;
-  uniform vec2 uGridRes;
-  uniform float uTime;
-
-  float hash(vec2 p) {
-    p = fract(p * vec2(127.1, 311.7));
-    p += dot(p, p + 34.23);
-    return fract(p.x * p.y);
-  }
-
-  float noise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(
-      mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
-      mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
-      f.y
-    );
-  }
-
-  float fbm(vec2 p) {
-    float v = 0.0;
-    float a = 0.5;
-    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    for (int i = 0; i < 4; i++) {
-      v += a * noise(p);
-      p = rot * p * 2.03 + vec2(11.3, 5.7);
-      a *= 0.5;
-    }
-    return v;
-  }
-
-  float caustics(vec2 p, float t) {
-    vec2 q = p + vec2(sin(p.y * 1.6 + t * 0.45), cos(p.x * 1.5 - t * 0.35)) * 0.25;
-    float n1 = 1.0 - abs(noise(q * 2.3 + vec2(t * 0.22, -t * 0.16)) * 2.0 - 1.0);
-    float n2 = 1.0 - abs(noise(q * 3.1 - vec2(t * 0.18, t * 0.25) + 4.3) * 2.0 - 1.0);
-    return pow(clamp(n1 * n2 * 1.25, 0.0, 1.0), 2.8);
-  }
-
-  float shoreX(float y, float aspect) {
-    float s = 0.50 * aspect
-      + 0.095 * aspect * sin(y * 3.4 - 0.5)
-      - 0.065 * aspect * y
-      + 0.025 * aspect * cos(y * 8.2 + 0.6)
-      + 0.012 * aspect * sin(y * 15.0 - 1.2);
-    float headland = exp(-pow((y - 0.14) / 0.11, 2.0)) * 0.125 * aspect;
-    return s - headland;
-  }
-
-  float rockMask(vec2 wp, float aspect) {
-    float hx = 0.44 * aspect;
-    float d1 = length((wp - vec2(hx - 0.05 * aspect, 0.10)) * vec2(0.85, 1.9));
-    float d2 = length((wp - vec2(hx + 0.01 * aspect, 0.16)) * vec2(1.1, 2.2));
-    float d3 = length((wp - vec2(hx - 0.11 * aspect, 0.06)) * vec2(0.95, 1.8));
-    float d4 = length((wp - vec2(0.55 * aspect, 0.90)) * vec2(1.15, 1.7));
-    float n = fbm(wp * 11.0) * 0.075 + fbm(wp * 26.0 + 3.7) * 0.035 + noise(wp * 52.0) * 0.014;
-    return max(max(0.105 - d1, 0.080 - d2), max(0.078 - d3, 0.062 - d4)) + n - 0.018;
-  }
-
-  float palmCrown(vec2 wp, vec2 center, float radius, float seed, float t) {
-    vec2 rel = wp - center;
-    float dist = length(rel);
-    if (dist > radius * 1.15) return 0.0;
-    float breeze = sin(t * 0.85 + seed * 3.1) * 0.06;
-    float ang = atan(rel.y, rel.x) + seed + breeze;
-    float u = clamp(dist / max(0.001, radius), 0.0, 1.2);
-    float bend = u * 0.22 * sin(seed * 2.0);
-    float fAng = (ang + bend) * 9.0;
-    float frond = pow(max(0.0, cos(fAng) * 0.5 + 0.5), 1.45);
-    float serration = 0.72 + 0.28 * sin(u * 38.0 + abs(sin(fAng)) * 4.0);
-    float env = smoothstep(0.0, 0.12, u) * (1.0 - smoothstep(0.42, 1.0, u));
-    float core = 1.0 - smoothstep(0.0, 0.18, u);
-    return clamp(max(core * 0.9, frond * env * serration * 1.35), 0.0, 1.0);
-  }
-
-  vec3 evalWaves(vec2 wp, float dShore, float t) {
-    float refBlend = 1.0 - smoothstep(0.0, 0.55, max(0.0, -dShore));
-    float angShift = (1.0 - refBlend) * wp.y * 0.34;
-    float warp = (fbm(vec2(wp.y * 2.6, t * 0.06)) - 0.5) * 0.055;
-    float shoalDist = -(dShore + angShift + warp);
-    float nonlinear = shoalDist + 0.22 * pow(clamp(shoalDist, 0.0, 1.5), 0.65);
-
-    float ph1 = nonlinear * 18.5 + t * 1.45;
-    float skew1 = ph1 - (0.35 + 0.42 * refBlend) * sin(ph1);
-    float c1 = pow(clamp(0.5 + 0.5 * sin(skew1), 0.0, 1.0), 3.4);
-    float crest1 = pow(clamp(0.5 + 0.5 * cos(skew1 + 0.5), 0.0, 1.0), 5.0);
-    float height = c1 * (0.016 + 0.024 * refBlend);
-    float sss = crest1 * refBlend * 0.48;
-
-    float ph2 = (dShore * 13.0 + wp.y * 5.2) - t * 1.12 + sin(wp.x * 3.5) * 0.7;
-    float c2 = pow(clamp(0.5 + 0.5 * sin(ph2), 0.0, 1.0), 2.4);
-    height += c2 * 0.010;
-    height += (fbm(wp * 16.0 + vec2(t * 0.40, -t * 0.16)) - 0.5) * 0.007;
-    height += (noise(wp * 34.0 + vec2(t * 0.80, t * 0.20)) - 0.5) * 0.003;
-
-    float bNoise = fbm(wp * 20.0 + vec2(-t * 0.26, t * 0.06));
-    float lace = fbm(wp * 46.0 + vec2(t * 0.12, -t * 0.08));
-    float shoalOnly = 1.0 - smoothstep(0.18, 0.56, max(0.0, -dShore));
-    float outerZone = exp(-pow((dShore + 0.31) / 0.065, 2.0));
-    float outerBreak = pow(clamp(c1, 0.0, 1.0), 2.2) * outerZone * smoothstep(0.38, 0.78, bNoise) * 0.86;
-    float innerBreak = smoothstep(0.40, 0.86, c1 + 0.20 * (bNoise - 0.5)) * (1.0 - smoothstep(0.02, 0.28, max(0.0, -dShore)));
-    float wake = pow(clamp(0.5 + 0.5 * sin(skew1 - 1.05), 0.0, 1.0), 3.4)
-                 * smoothstep(0.40, 0.76, lace)
-                 * (1.0 - smoothstep(0.0, 0.20, max(0.0, -dShore))) * 0.70;
-    float whitecap = smoothstep(0.92, 0.996, c1 * 0.65 + c2 * 0.35 + bNoise * 0.22) * shoalOnly;
-    float foam = clamp(outerBreak + innerBreak * 1.02 + wake + whitecap * 0.42, 0.0, 1.0);
-    return vec3(height, foam, sss);
-  }
-
-  vec2 boatSDF(vec2 wp, vec2 pos, float ang) {
-    vec2 r = wp - pos;
-    float ca = cos(ang), sa = sin(ang);
-    vec2 p = vec2(r.x * ca - r.y * sa, r.x * sa + r.y * ca);
-    float taper = clamp(1.0 - abs(p.x) / 0.036, 0.0, 1.0);
-    return vec2(max(abs(p.y) - 0.011 * pow(taper, 0.55), abs(p.x) - 0.036), p.x / 0.036);
-  }
-
-  void main() {
-    vec2 uv = vec2(vUv.x, 1.0 - vUv.y);
-    float aspect = uVpRes.x / max(1.0, uVpRes.y);
-    vec2 wp = vec2(uv.x * aspect, uv.y);
-    float t = uTime + 12.0;
-
-    vec3 sunDir = normalize(vec3(-0.48, 0.42, 0.76));
-    vec3 sunCol = vec3(0.96, 0.94, 0.88);
-    vec3 skyCol = vec3(0.32, 0.46, 0.58);
-    vec2 shOff = vec2(0.028, 0.022);
-
-    // Bright, sunlit, natural coastal palette (calm saturation, full dynamic range)
-    vec3 deepSea    = vec3(0.08, 0.24, 0.40);
-    vec3 midSea     = vec3(0.14, 0.41, 0.55);
-    vec3 reefDark   = vec3(0.12, 0.30, 0.38);
-    vec3 lagoonCol  = vec3(0.22, 0.59, 0.63);
-    vec3 shallowCol = vec3(0.56, 0.81, 0.78);
-    vec3 foamCol    = vec3(0.96, 0.97, 0.97);
-    vec3 sandDry    = vec3(0.86, 0.80, 0.69);
-    vec3 sandLight  = vec3(0.93, 0.88, 0.78);
-    vec3 sandWet    = vec3(0.56, 0.49, 0.39);
-    vec3 rockDark   = vec3(0.28, 0.26, 0.24);
-    vec3 rockLit    = vec3(0.58, 0.54, 0.49);
-    vec3 palmDark   = vec3(0.16, 0.32, 0.18);
-    vec3 palmMid    = vec3(0.28, 0.48, 0.24);
-    vec3 palmLit    = vec3(0.46, 0.64, 0.34);
-    vec3 grassCol   = vec3(0.34, 0.46, 0.26);
-
-    float cloudMul = 1.0 - smoothstep(0.48, 0.80, fbm(wp * 0.85 + vec2(t * 0.018, t * 0.011))) * 0.16;
-    float sx = shoreX(uv.y, aspect);
-    float dShore = wp.x - sx;
-
-    float swCycle = fract(t * 0.15 + uv.y * 0.28 + (fbm(vec2(uv.y * 3.8, t * 0.04)) - 0.5) * 0.24);
-    float swashU = swCycle < 0.34
-      ? 1.0 - pow(1.0 - swCycle / 0.34, 2.2)
-      : pow(max(0.0, 1.0 - (swCycle - 0.34) / 0.66), 1.45);
-    float swashEdge = sx + swashU * (0.042 + 0.022 * (1.0 - abs(uv.y - 0.5))) * aspect;
-    float dSwash = wp.x - swashEdge;
-
-    float sGrain = fbm(wp * 16.0);
-    float duneRidge = sin((wp.x * 13.0 - wp.y * 5.0) + fbm(wp * 2.5) * 3.6);
-    vec3 sand = mix(sandDry, sandLight, sGrain * 0.52 + duneRidge * 0.18 + 0.14);
-    sand *= (0.93 + 0.07 * duneRidge + (noise(wp * 65.0) - 0.5) * 0.05);
-
-    float highWater = sx + 0.072 * aspect + 0.016 * aspect * fbm(vec2(uv.y * 8.0, 1.7));
-    float wetMask = 1.0 - smoothstep(swashEdge - 0.005, highWater + 0.024 * aspect, wp.x);
-    sand = mix(sand, sandWet, wetMask * 0.78);
-    float wrack = exp(-pow((wp.x - highWater) / (0.004 * aspect), 2.0)) * smoothstep(0.45, 0.78, fbm(wp * 22.0));
-    sand = mix(sand, sandWet * 0.68, wrack * 0.45);
-
-    float vegLine = sx + (0.28 + 0.06 * sin(uv.y * 3.8 + 0.9) + 0.05 * fbm(wp * 4.0)) * aspect;
-    float vegMask = smoothstep(vegLine - 0.04 * aspect, vegLine + 0.05 * aspect, wp.x);
-    sand = mix(sand, mix(grassCol * 0.85, palmMid, fbm(wp * 12.0)), vegMask * (0.45 + 0.55 * smoothstep(0.32, 0.68, fbm(wp * 14.0))));
-
-    float bwY = 0.56 + 0.04 * sin((wp.x - sx) * 8.5);
-    if (wp.x > sx + 0.21 * aspect && abs(wp.y - bwY) < 0.017) {
-      float plank = 0.84 + 0.16 * step(0.18, fract(wp.x * 160.0));
-      sand = mix(vec3(0.52, 0.44, 0.36), vec3(0.62, 0.54, 0.44), noise(wp * 32.0)) * plank;
-    }
-
-    vec3 col = sand;
-    if (dSwash < 0.0) {
-      float sandbar = (fbm(wp * 2.0 + vec2(4.2, 1.8)) - 0.5) * 0.18;
-      float reefPatch = smoothstep(0.56, 0.78, fbm(wp * 3.8 + vec2(1.1, 3.4)))
-                        * smoothstep(0.06, 0.24, -dSwash) * (1.0 - smoothstep(0.42, 0.78, -dSwash));
-      float depth = clamp((-dSwash / aspect) * 1.95 + sandbar * smoothstep(0.0, 0.3, -dSwash), 0.0, 1.0);
-      vec3 water = depth < 0.18 ? mix(sandWet * 0.94, shallowCol, smoothstep(0.0, 0.18, depth))
-        : depth < 0.46 ? mix(shallowCol, lagoonCol, (depth - 0.18) / 0.28)
-        : depth < 0.78 ? mix(lagoonCol, midSea, (depth - 0.46) / 0.32)
-        : mix(midSea, deepSea, (depth - 0.78) / 0.22);
-      water = mix(water, reefDark, reefPatch * 0.50);
-      water += shallowCol * caustics(wp * 6.0, t) * (1.0 - smoothstep(0.02, 0.46, depth)) * 0.22;
-
-      vec3 wv = evalWaves(wp, dSwash, t);
-      float eps = 0.003;
-      float hX = evalWaves(wp + vec2(eps, 0.0), dSwash + eps, t).x;
-      float hY = evalWaves(wp + vec2(0.0, eps), dSwash, t).x;
-      vec3 N = normalize(vec3((wv.x - hX) / eps * 0.58, (wv.x - hY) / eps * 0.58, 1.0));
-      vec3 H = normalize(sunDir + vec3(0.0, 0.0, 1.0));
-      float diff = max(dot(N, sunDir), 0.0);
-      float spec = pow(max(dot(N, H), 0.0), 48.0);
-      float fresnel = pow(1.0 - max(N.z, 0.0), 3.0);
-      water *= (0.84 + 0.24 * diff);
-      water = mix(water, skyCol, clamp(fresnel * 0.38, 0.0, 0.32));
-      water += sunCol * spec * 0.48 + lagoonCol * wv.z * 0.24;
-
-      float bubble = fbm(wp * 46.0 + vec2(t * 0.16, -t * 0.11));
-      float lipFoam = exp(-pow(dSwash / (0.011 * aspect), 2.0)) * (0.55 + 0.45 * bubble) * (swCycle < 0.38 ? 0.92 : 0.45);
-      float swashLace = exp(dSwash * 10.5) * smoothstep(0.44, 0.76, bubble) * 0.68;
-      float foamTotal = clamp(wv.y + lipFoam + swashLace, 0.0, 1.0);
-      col = mix(water, mix(shallowCol, foamCol, 0.65 + 0.25 * diff), smoothstep(0.20, 0.85, foamTotal));
-      if (dShore > 0.0) {
-        col = mix(sand, col, clamp(smoothstep(0.0, 0.048 * aspect, -dSwash) * 0.68 + foamTotal * 0.85, 0.0, 1.0));
-      }
-      vec2 cellCoord = floor(uv * uGridRes);
-      float gHash = hash(cellCoord * 1.17 + vec2(floor(t * 2.0) * 17.3, floor(t * 1.5) * 31.1));
-      float glint = step(0.9968, gHash) * (0.5 + 0.5 * sin(t * 5.5 + gHash * 80.0))
-                    * smoothstep(0.03, 0.35, spec + wv.x * 7.0) * (1.0 - foamTotal);
-      col += sunCol * glint * 0.35;
-    } else {
-      float lace = exp(-dSwash * 58.0) * smoothstep(0.52, 0.80, fbm(wp * 32.0 + vec2(t * 0.05, 0.0)));
-      col = mix(sand, foamCol, lace * 0.34);
-    }
-
-    vec2 boatPos = vec2(0.24 * aspect + sin(t * 0.35) * 0.004, 0.48 + cos(t * 0.28) * 0.005);
-    float boatAng = -0.35 + sin(t * 0.45) * 0.04;
-    if (boatSDF(wp - shOff * 0.75, boatPos, boatAng).x < 0.0 && dSwash < 0.0) col *= 0.72;
-    vec2 bD = boatSDF(wp, boatPos, boatAng);
-    if (bD.x < 0.0) col = bD.x < -0.004 ? vec3(0.64, 0.51, 0.39) : vec3(0.88, 0.89, 0.89);
-
-    float rk = rockMask(wp, aspect);
-    if (rk > -0.025 && rk <= 0.0 && dShore < 0.06 * aspect) {
-      float splash = (1.0 - smoothstep(-0.025, 0.0, rk)) * (0.45 + 0.55 * sin(t * 2.1 + fbm(wp * 20.0) * 6.0));
-      col = mix(col, foamCol, clamp(splash * smoothstep(0.36, 0.78, fbm(wp * 34.0 - vec2(t * 0.4, 0.0))) * 0.78, 0.0, 0.72));
-    }
-    if (rk > 0.0) {
-      float hR = clamp(rk * 12.0, 0.0, 1.0);
-      float strata = fbm(wp * 28.0 + vec2(hR * 3.0, -hR * 2.0));
-      vec3 rN = normalize(vec3((rk - rockMask(wp + vec2(0.004, 0.0), aspect)) * 42.0, (rk - rockMask(wp + vec2(0.0, 0.004), aspect)) * 42.0, 1.0));
-      float rDiff = clamp(dot(rN, sunDir), 0.28, 1.0);
-      vec3 rCol = mix(rockDark, rockLit, hR * 0.55 + strata * 0.45) * (0.74 + 0.42 * rDiff);
-      float pool = smoothstep(0.62, 0.78, fbm(wp * 22.0)) * smoothstep(0.08, 0.45, hR) * (1.0 - smoothstep(0.55, 0.9, hR));
-      col = mix(rCol, shallowCol * 0.85, pool * 0.38);
-    }
-
-    for (int i = 0; i < 6; i++) {
-      float fi = float(i);
-      float uy = 0.25 + fi * 0.088 + (i >= 3 ? 0.07 : 0.0);
-      float ux = shoreX(uy, aspect) + (0.145 + 0.024 * sin(fi * 2.1)) * aspect;
-      vec2 uPos = vec2(ux, uy);
-      float uRad = 0.017 * aspect;
-      if (length(wp - (uPos + shOff * 0.36)) < uRad * 0.96) col *= 0.74;
-      vec2 ur = wp - uPos;
-      float ud = length(ur);
-      if (ud < uRad) {
-        float stripe = step(0.0, sin((atan(ur.y, ur.x) + fi * 0.8) * 4.0));
-        vec3 baseA = (i == 1 || i == 4) ? vec3(0.34, 0.52, 0.66) : vec3(0.68, 0.42, 0.35);
-        col = mix(vec3(0.86, 0.83, 0.76), baseA, stripe) * (0.82 + 0.18 * (1.0 - ud / uRad) + clamp(dot(normalize(vec3(-ur, uRad)), sunDir), 0.0, 0.22));
-      }
-    }
-
-    for (int i = 0; i < 8; i++) {
-      float fi = float(i);
-      float py = 0.06 + fi * 0.125 + 0.02 * sin(fi * 3.7);
-      float px = shoreX(py, aspect) + (0.285 + 0.055 * cos(fi * 2.4)) * aspect + ((i == 2 || i == 5) ? 0.065 * aspect : 0.0);
-      float pr = (0.065 + 0.018 * sin(fi * 1.9)) * aspect;
-      col *= (1.0 - palmCrown(wp - shOff, vec2(px, py), pr, fi * 1.73, t) * 0.24);
-      float pm = palmCrown(wp, vec2(px, py), pr, fi * 1.73, t);
-      if (pm > 0.08) {
-        float sunHit = clamp(dot(normalize(vec2(px, py) - wp + vec2(0.001)), -sunDir.xy) * 0.5 + 0.5, 0.0, 1.0);
-        col = mix(col, mix(mix(palmDark, palmMid, pm * 0.85), palmLit, sunHit * pm * 0.55), smoothstep(0.08, 0.38, pm));
-      }
-    }
-
-    // Gentle natural saturation while keeping full sunlit highlights and bright foam
-    col *= cloudMul;
-    float l = dot(col, vec3(0.299, 0.587, 0.114));
-    col = mix(vec3(l), col, 0.88);
-    gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
   }
 `;
 
@@ -622,6 +336,134 @@ const FRAG_ASCII = `
   }
 `;
 
+// -----------------------------------------------------------------------
+// Pass 1D / Single-pass true 2-color shape-matched ANSI terminal renderer (NYC)
+// Every pixel is strictly mix(cellBg, cellFg, glyphMask) — ZERO continuous video
+// peeking through! Uses 2x3 subcell fg/bg clustering, automatic thin-feature
+// inversion (dark spires on bright sky), and a 64-entry shape-matched ASCII LUT.
+// -----------------------------------------------------------------------
+const FRAG_NYC_TRUE = `
+  precision highp float;
+  uniform sampler2D uVideo;
+  uniform sampler2D uAtlas;
+  uniform sampler2D uShapeLut;
+  uniform vec2 uVidSize;
+  uniform vec2 uRes;
+  uniform vec2 uCell;
+  uniform float uGlyphCount;
+  uniform float uVidGamma;
+  uniform float uVidSat;
+  uniform float uUnsharp;
+  uniform float uSkyBg;
+  uniform float uSkyFg;
+  uniform float uFromFbo;
+  uniform vec2 uGridRes;
+
+  vec3 sampleVid(vec2 screenUv) {
+    if (uFromFbo > 0.5) {
+      return texture2D(uVideo, vec2(screenUv.x, 1.0 - screenUv.y)).rgb;
+    }
+    float vidAspect = uVidSize.x / max(1.0, uVidSize.y);
+    float vpAspect = uRes.x / max(1.0, uRes.y);
+    vec2 scale = vpAspect > vidAspect
+      ? vec2(1.0, vidAspect / vpAspect)
+      : vec2(vpAspect / vidAspect, 1.0);
+    vec2 p = vec2(0.5) + (screenUv - 0.5) * scale;
+    vec2 px = 1.0 / max(vec2(1.0), uVidSize);
+    vec3 c0 = texture2D(uVideo, clamp(p, 0.001, 0.999)).rgb;
+    vec3 nL = texture2D(uVideo, clamp(p + vec2(-px.x, 0.0), 0.001, 0.999)).rgb;
+    vec3 nR = texture2D(uVideo, clamp(p + vec2( px.x, 0.0), 0.001, 0.999)).rgb;
+    vec3 nU = texture2D(uVideo, clamp(p + vec2(0.0, -px.y), 0.001, 0.999)).rgb;
+    vec3 nD = texture2D(uVideo, clamp(p + vec2(0.0,  px.y), 0.001, 0.999)).rgb;
+    vec3 blur = (nL + nR + nU + nD) * 0.25;
+    vec3 cMin = min(c0, min(min(nL, nR), min(nU, nD)));
+    vec3 cMax = max(c0, max(max(nL, nR), max(nU, nD)));
+    vec3 c = clamp(c0 + (c0 - blur) * uUnsharp, cMin, cMax);
+    c = pow(clamp(c, 0.0, 1.0), vec3(uVidGamma));
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    return clamp(mix(vec3(l), c, uVidSat), 0.0, 1.0);
+  }
+
+  float lumOf(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+  void main() {
+    vec2 frag = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);
+    vec2 cellCoord = floor(frag / uCell);
+    vec2 cellOrigin = cellCoord * uCell;
+    vec2 cellLocal = clamp((frag - cellOrigin) / uCell, 0.0, 0.9999);
+
+    // Sample 2x3 subcell centers inside this terminal cell
+    vec2 sUv0 = uFromFbo > 0.5 ? (cellCoord + vec2(0.25, 0.1667)) / uGridRes : (cellOrigin + vec2(uCell.x * 0.25, uCell.y * 0.1667)) / uRes;
+    vec2 sUv1 = uFromFbo > 0.5 ? (cellCoord + vec2(0.75, 0.1667)) / uGridRes : (cellOrigin + vec2(uCell.x * 0.75, uCell.y * 0.1667)) / uRes;
+    vec2 sUv2 = uFromFbo > 0.5 ? (cellCoord + vec2(0.25, 0.5000)) / uGridRes : (cellOrigin + vec2(uCell.x * 0.25, uCell.y * 0.5000)) / uRes;
+    vec2 sUv3 = uFromFbo > 0.5 ? (cellCoord + vec2(0.75, 0.5000)) / uGridRes : (cellOrigin + vec2(uCell.x * 0.75, uCell.y * 0.5000)) / uRes;
+    vec2 sUv4 = uFromFbo > 0.5 ? (cellCoord + vec2(0.25, 0.8333)) / uGridRes : (cellOrigin + vec2(uCell.x * 0.25, uCell.y * 0.8333)) / uRes;
+    vec2 sUv5 = uFromFbo > 0.5 ? (cellCoord + vec2(0.75, 0.8333)) / uGridRes : (cellOrigin + vec2(uCell.x * 0.75, uCell.y * 0.8333)) / uRes;
+
+    vec3 c0 = sampleVid(sUv0); float l0 = lumOf(c0);
+    vec3 c1 = sampleVid(sUv1); float l1 = lumOf(c1);
+    vec3 c2 = sampleVid(sUv2); float l2 = lumOf(c2);
+    vec3 c3 = sampleVid(sUv3); float l3 = lumOf(c3);
+    vec3 c4 = sampleVid(sUv4); float l4 = lumOf(c4);
+    vec3 c5 = sampleVid(sUv5); float l5 = lumOf(c5);
+
+    vec3 colAvg = (c0 + c1 + c2 + c3 + c4 + c5) / 6.0;
+    float lAvg = (l0 + l1 + l2 + l3 + l4 + l5) / 6.0;
+    float lMin = min(min(min(l0, l1), min(l2, l3)), min(l4, l5));
+    float lMax = max(max(max(l0, l1), max(l2, l3)), max(l4, l5));
+    float lDiff = lMax - lMin;
+
+    // Split subcells into bright (hi) & dark (lo) clusters around mid-threshold
+    float thr = mix(lAvg, (lMin + lMax) * 0.5, 0.5);
+    vec3 hiSum = vec3(0.0), loSum = vec3(0.0);
+    float hiN = 0.0, loN = 0.0, bits = 0.0;
+
+    if (l0 >= thr) { hiSum += c0; hiN += 1.0; bits += 1.0; } else { loSum += c0; loN += 1.0; }
+    if (l1 >= thr) { hiSum += c1; hiN += 1.0; bits += 2.0; } else { loSum += c1; loN += 1.0; }
+    if (l2 >= thr) { hiSum += c2; hiN += 1.0; bits += 4.0; } else { loSum += c2; loN += 1.0; }
+    if (l3 >= thr) { hiSum += c3; hiN += 1.0; bits += 8.0; } else { loSum += c3; loN += 1.0; }
+    if (l4 >= thr) { hiSum += c4; hiN += 1.0; bits += 16.0; } else { loSum += c4; loN += 1.0; }
+    if (l5 >= thr) { hiSum += c5; hiN += 1.0; bits += 32.0; } else { loSum += c5; loN += 1.0; }
+
+    vec3 hiAvg = hiN > 0.0 ? hiSum / hiN : colAvg;
+    vec3 loAvg = loN > 0.0 ? loSum / loN : colAvg;
+
+    float gIdx;
+    vec3 cellBg;
+    vec3 cellFg;
+
+    if (lDiff < 0.085 || hiN < 0.5 || loN < 0.5) {
+      // Smooth sky or solid facade: pure uniform ANSI cell + ink-sorted ramp
+      gIdx = lAvg < 0.025
+        ? 0.0
+        : clamp(1.0 + floor(pow(lAvg, 0.80) * (uGlyphCount - 1.001)), 1.0, uGlyphCount - 1.0);
+      cellBg = colAvg * uSkyBg;
+      cellFg = clamp(colAvg * uSkyFg, 0.0, 1.0);
+    } else {
+      // Edge, window, spire, or diagrid: swap fg/bg for thin dark lines on bright sky
+      if (hiN > 3.5) {
+        cellBg = hiAvg;
+        cellFg = loAvg;
+        bits = 63.0 - bits;
+      } else {
+        cellBg = loAvg;
+        cellFg = clamp(hiAvg * 1.12, 0.0, 1.0);
+      }
+      // Subtle contrast floor on gentle cloud gradients so transitions stay cohesive
+      float push = smoothstep(0.24, 0.085, lDiff) * 0.34;
+      cellBg *= (1.0 - push * 0.85);
+      cellFg = clamp(cellFg * (1.0 + push * 0.90), 0.0, 1.0);
+
+      float lutNorm = texture2D(uShapeLut, vec2((bits + 0.5) / 64.0, 0.5)).r;
+      gIdx = clamp(floor(lutNorm * 255.0 + 0.5), 0.0, uGlyphCount - 1.0);
+    }
+
+    float au = (gIdx + cellLocal.x) / uGlyphCount;
+    float mask = texture2D(uAtlas, vec2(au, cellLocal.y)).r;
+    gl_FragColor = vec4(mix(cellBg, cellFg, mask), 1.0);
+  }
+`;
+
 function createEngine(canvas) {
   const gl = canvas.getContext('webgl', { alpha: false, antialias: false, powerPreference: 'high-performance' });
   if (!gl) return null;
@@ -642,11 +484,11 @@ function createEngine(canvas) {
     return p;
   }
 
-  let pNyc, pCloud, pBeach, pAscii;
+  let pNyc, pNycTrue, pCloud, pAscii;
   try {
     pNyc = link(FRAG_NYC);
+    pNycTrue = link(FRAG_NYC_TRUE);
     pCloud = link(FRAG_CLOUD);
-    pBeach = link(FRAG_BEACH);
     pAscii = link(FRAG_ASCII);
   } catch (err) {
     console.error('Terminal scene shader error:', err);
@@ -673,19 +515,19 @@ function createEngine(canvas) {
     const hit = atlasCache.get(key);
     if (hit) {
       glyphCount = hit.count;
-      return hit.tex;
+      return hit;
     }
     const tmp = document.createElement('canvas');
     tmp.width = gw;
     tmp.height = gh;
     const tctx = tmp.getContext('2d', { willReadFrequently: true });
-    const fontPx = Math.max(6, Math.round(gh * 0.90));
+    const fontPx = Math.max(3, Math.round(gh * 0.90));
     tctx.font = `700 ${fontPx}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
     tctx.textAlign = 'center';
     tctx.textBaseline = 'middle';
 
-    // Measure actual ink density per glyph and sort ascending so smooth
-    // skies & water render cleanly without patchy density jumps.
+    // Measure actual ink density AND 2x3 subcell coverage vector per glyph
+    // so smooth gradients stay even and edge cells pick exact ASCII silhouettes.
     const scored = [];
     for (let i = 0; i < CHAR_POOL.length; i++) {
       const ch = CHAR_POOL[i];
@@ -695,11 +537,50 @@ function createEngine(canvas) {
       tctx.fillText(ch, gw * 0.5, gh * 0.54);
       const data = tctx.getImageData(0, 0, gw, gh).data;
       let sum = 0;
-      for (let k = 0; k < data.length; k += 4) sum += data[k];
-      scored.push({ ch, sum });
+      const vec = [0, 0, 0, 0, 0, 0];
+      const cnt = [0, 0, 0, 0, 0, 0];
+      for (let y = 0; y < gh; y++) {
+        const sy = Math.min(2, Math.floor((y * 3) / gh));
+        for (let x = 0; x < gw; x++) {
+          const sx = x * 2 < gw ? 0 : 1;
+          const b = sy * 2 + sx;
+          const v = data[(y * gw + x) * 4];
+          sum += v;
+          vec[b] += v / 255;
+          cnt[b] += 1;
+        }
+      }
+      for (let b = 0; b < 6; b++) vec[b] = cnt[b] ? vec[b] / cnt[b] : 0;
+      scored.push({ ch, sum, vec });
     }
     scored.sort((a, b) => a.sum - b.sum);
     const count = scored.length;
+
+    // Build 64-entry LUT mapping each 2x3 binary shape pattern to its best ASCII glyph
+    const maxBucket = new Array(6).fill(0.01);
+    for (const g of scored) {
+      for (let b = 0; b < 6; b++) if (g.vec[b] > maxBucket[b]) maxBucket[b] = g.vec[b];
+    }
+    const lutBytes = new Uint8Array(64 * 4);
+    for (let mask = 0; mask < 64; mask++) {
+      const target = [0, 1, 2, 3, 4, 5].map(b => ((mask >> b) & 1) ? 1.0 : 0.0);
+      let bestIdx = 0, bestErr = Infinity;
+      for (let i = 0; i < count; i++) {
+        if (mask !== 0 && i === 0) continue; // never pick blank space for visible edges
+        const v = scored[i].vec;
+        let err = 0;
+        for (let b = 0; b < 6; b++) {
+          const vn = Math.min(1.0, v[b] / Math.max(0.25, maxBucket[b] * 0.85));
+          const d = vn - target[b];
+          err += d * d;
+        }
+        if (err < bestErr) { bestErr = err; bestIdx = i; }
+      }
+      lutBytes[mask * 4] = bestIdx;
+      lutBytes[mask * 4 + 1] = bestIdx;
+      lutBytes[mask * 4 + 2] = bestIdx;
+      lutBytes[mask * 4 + 3] = 255;
+    }
 
     const ac = document.createElement('canvas');
     ac.width = gw * count;
@@ -723,9 +604,18 @@ function createEngine(canvas) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, ac);
-    atlasCache.set(key, { tex, count });
+
+    const lutTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, lutTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 64, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, lutBytes);
+
+    atlasCache.set(key, { tex, lutTex, count });
     glyphCount = count;
-    return tex;
+    return { tex, lutTex, count };
   }
 
   const fbo = gl.createFramebuffer();
@@ -802,10 +692,11 @@ function createEngine(canvas) {
     return slot;
   }
 
-  // Forward-only slow-motion 270 Park Ave sunset shot & real coastal surf video
+  // Forward-only slow-motion videos (all scaled to slot duration + fade-out)
   const videos = {
     nyc: makeVideoSlot('scenes/jpmorgan-nyc.mp4', 0.85, 1276, 720),
     coast: makeVideoSlot('scenes/coastal-waves.mp4', 0.45, 1276, 718),
+    beach: makeVideoSlot('scenes/beach-waves.mp4', 1.0, 1280, 720),
   };
 
   // Animated sunset cumulonimbus image + feathered mountain-ridge mask
@@ -838,17 +729,28 @@ function createEngine(canvas) {
     vpRes: gl.getUniformLocation(pNyc, 'uVpRes'),
     gridRes: gl.getUniformLocation(pNyc, 'uGridRes'),
   };
+  const uNycTrue = {
+    video: gl.getUniformLocation(pNycTrue, 'uVideo'),
+    atlas: gl.getUniformLocation(pNycTrue, 'uAtlas'),
+    shapeLut: gl.getUniformLocation(pNycTrue, 'uShapeLut'),
+    vidSize: gl.getUniformLocation(pNycTrue, 'uVidSize'),
+    res: gl.getUniformLocation(pNycTrue, 'uRes'),
+    cell: gl.getUniformLocation(pNycTrue, 'uCell'),
+    glyphCount: gl.getUniformLocation(pNycTrue, 'uGlyphCount'),
+    vidGamma: gl.getUniformLocation(pNycTrue, 'uVidGamma'),
+    vidSat: gl.getUniformLocation(pNycTrue, 'uVidSat'),
+    unsharp: gl.getUniformLocation(pNycTrue, 'uUnsharp'),
+    skyBg: gl.getUniformLocation(pNycTrue, 'uSkyBg'),
+    skyFg: gl.getUniformLocation(pNycTrue, 'uSkyFg'),
+    fromFbo: gl.getUniformLocation(pNycTrue, 'uFromFbo'),
+    gridRes: gl.getUniformLocation(pNycTrue, 'uGridRes'),
+  };
   const uCloud = {
     img: gl.getUniformLocation(pCloud, 'uCloudImg'),
     mask: gl.getUniformLocation(pCloud, 'uCloudMask'),
     size: gl.getUniformLocation(pCloud, 'uCloudSize'),
     vpRes: gl.getUniformLocation(pCloud, 'uVpRes'),
     time: gl.getUniformLocation(pCloud, 'uTime'),
-  };
-  const uBeach = {
-    vpRes: gl.getUniformLocation(pBeach, 'uVpRes'),
-    gridRes: gl.getUniformLocation(pBeach, 'uGridRes'),
-    time: gl.getUniformLocation(pBeach, 'uTime'),
   };
   const uAscii = {
     scene: gl.getUniformLocation(pAscii, 'uScene'),
@@ -872,6 +774,15 @@ function createEngine(canvas) {
   };
 
   let curW = 0, curH = 0, curDpr = 1;
+  const CELL_W = 3;
+  const CELL_H = 5;
+  function getGridMetrics() {
+    const cw = CELL_W;
+    const ch = CELL_H;
+    const cols = Math.max(40, Math.ceil(canvas.width / cw));
+    const rows = Math.max(24, Math.ceil(canvas.height / ch));
+    return { cw, ch, cols, rows };
+  }
   function resize(w, h, dpr) {
     curW = w; curH = h; curDpr = dpr;
     canvas.width = Math.round(w * dpr);
@@ -890,79 +801,98 @@ function createEngine(canvas) {
       if (!cloudImgReady || !cloudMaskReady) return false;
     }
 
-    // Integer device-pixel cells match cached 1:1 native glyph atlases:
-    // cloud & coast use the ultra-fine 4x6 grid (~480x180 chars at 1080p);
-    // NYC uses 5x7 (~384x154); procedural beach keeps classic 6x9 (~320x120).
-    const isFine = name === 'cloud' || name === 'coast';
-    const isHybrid = isFine || name === 'nyc';
-    const cw = isFine ? Math.max(4, Math.round(4 * curDpr)) : (name === 'nyc' ? Math.max(5, Math.round(5 * curDpr)) : Math.max(6, Math.round(6 * curDpr)));
-    const ch = isFine ? Math.max(6, Math.round(cw * 1.5)) : (name === 'nyc' ? Math.max(7, Math.round(cw * 1.4)) : Math.max(9, Math.round(cw * 1.5)));
-    const cols = Math.max(80, Math.ceil(canvas.width / cw));
-    const rows = Math.max(40, Math.ceil(canvas.height / ch));
-    const atlasTex = getAtlas(cw, ch);
-    ensureFbo(cols, rows);
+    // Fixed 3x5 physical-pixel terminal grid across all 4 scenes.
+    // Every scene uses true 2-color shape-matched 2x3 ANSI terminal rendering
+    // (mix(cellBg, cellFg, glyphMask)) with zero continuous video/image bleed:
+    //  * nyc, beach, coast -> single-pass video -> pNycTrue
+    //  * cloud             -> 2x3 subcell FBO -> pNycTrue
+    const { cw, ch, cols, rows } = getGridMetrics();
+    const atlas = getAtlas(cw, ch);
+    const atlasTex = atlas.tex;
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-    gl.viewport(0, 0, cols, rows);
     if (vSlot) {
       vSlot.uploadIfNew();
-      bindQuad(pNyc);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      bindQuad(pNycTrue);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, vSlot.tex);
-      gl.uniform1i(uNyc.video, 0);
-      gl.uniform2f(uNyc.vidSize, vSlot.w(), vSlot.h());
-      gl.uniform2f(uNyc.vpRes, canvas.width, canvas.height);
-      gl.uniform2f(uNyc.gridRes, cols, rows);
-    } else if (name === 'cloud') {
-      bindQuad(pCloud);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, cloudTex);
       gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, cloudMaskTex);
-      gl.uniform1i(uCloud.img, 0);
-      gl.uniform1i(uCloud.mask, 1);
-      gl.uniform2f(uCloud.size, cloudW, cloudH);
-      gl.uniform2f(uCloud.vpRes, canvas.width, canvas.height);
-      gl.uniform1f(uCloud.time, timeSec);
-    } else {
-      bindQuad(pBeach);
-      gl.uniform2f(uBeach.vpRes, canvas.width, canvas.height);
-      gl.uniform2f(uBeach.gridRes, cols, rows);
-      gl.uniform1f(uBeach.time, timeSec);
+      gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, atlas.lutTex);
+      gl.uniform1i(uNycTrue.video, 0);
+      gl.uniform1i(uNycTrue.atlas, 1);
+      gl.uniform1i(uNycTrue.shapeLut, 2);
+      gl.uniform2f(uNycTrue.vidSize, vSlot.w(), vSlot.h());
+      gl.uniform2f(uNycTrue.res, canvas.width, canvas.height);
+      gl.uniform2f(uNycTrue.cell, cw, ch);
+      gl.uniform1f(uNycTrue.glyphCount, atlas.count);
+      if (name === 'nyc') {
+        gl.uniform1f(uNycTrue.vidGamma, 0.80);
+        gl.uniform1f(uNycTrue.vidSat, 1.18);
+        gl.uniform1f(uNycTrue.unsharp, 0.68);
+        gl.uniform1f(uNycTrue.skyBg, 0.56);
+        gl.uniform1f(uNycTrue.skyFg, 1.44);
+      } else if (name === 'coast') {
+        gl.uniform1f(uNycTrue.vidGamma, 0.96);
+        gl.uniform1f(uNycTrue.vidSat, 1.06);
+        gl.uniform1f(uNycTrue.unsharp, 0.50);
+        gl.uniform1f(uNycTrue.skyBg, 0.58);
+        gl.uniform1f(uNycTrue.skyFg, 1.32);
+      } else {
+        gl.uniform1f(uNycTrue.vidGamma, 0.94);
+        gl.uniform1f(uNycTrue.vidSat, 1.06);
+        gl.uniform1f(uNycTrue.unsharp, 0.52);
+        gl.uniform1f(uNycTrue.skyBg, 0.56);
+        gl.uniform1f(uNycTrue.skyFg, 1.32);
+      }
+      gl.uniform1f(uNycTrue.fromFbo, 0.0);
+      gl.uniform2f(uNycTrue.gridRes, cols, rows);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      return true;
     }
+
+    // cloud: Pass 1 at exact 2x3 subcell resolution -> Pass 2 true 2-color ANSI
+    const subW = cols * 2, subH = rows * 3;
+    ensureFbo(subW, subH);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.viewport(0, 0, subW, subH);
+    bindQuad(pCloud);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, cloudTex);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, cloudMaskTex);
+    gl.uniform1i(uCloud.img, 0);
+    gl.uniform1i(uCloud.mask, 1);
+    gl.uniform2f(uCloud.size, cloudW, cloudH);
+    gl.uniform2f(uCloud.vpRes, canvas.width, canvas.height);
+    gl.uniform1f(uCloud.time, timeSec);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
-    bindQuad(pAscii);
+    bindQuad(pNycTrue);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, fboTex);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, atlasTex);
     gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, vSlot ? vSlot.tex : videos.nyc.tex);
-    gl.activeTexture(gl.TEXTURE3);
-    gl.bindTexture(gl.TEXTURE_2D, cloudTex);
-    gl.activeTexture(gl.TEXTURE4);
-    gl.bindTexture(gl.TEXTURE_2D, cloudMaskTex);
-    gl.uniform1i(uAscii.scene, 0);
-    gl.uniform1i(uAscii.atlas, 1);
-    gl.uniform1i(uAscii.video, 2);
-    gl.uniform2f(uAscii.vidSize, vSlot ? vSlot.w() : 1276, vSlot ? vSlot.h() : 720);
-    gl.uniform1f(uAscii.vidGamma, name === 'coast' ? 0.96 : 0.80);
-    gl.uniform1f(uAscii.vidSat, name === 'coast' ? 1.05 : 1.16);
-    gl.uniform1i(uAscii.cloudImg, 3);
-    gl.uniform1i(uAscii.cloudMask, 4);
-    gl.uniform2f(uAscii.cloudSize, cloudW, cloudH);
-    gl.uniform1f(uAscii.time, timeSec);
-    gl.uniform1f(uAscii.fullResMode, name === 'cloud' ? 2.0 : (vSlot ? 1.0 : 0.0));
-    gl.uniform2f(uAscii.res, canvas.width, canvas.height);
-    gl.uniform2f(uAscii.cell, cw, ch);
-    gl.uniform2f(uAscii.gridRes, cols, rows);
-    gl.uniform1f(uAscii.glyphCount, glyphCount);
-    gl.uniform1f(uAscii.bgTint, name === 'cloud' ? 0.68 : (name === 'coast' ? 0.66 : (isHybrid ? 0.62 : 0.54)));
-    gl.uniform1f(uAscii.fgBase, isFine ? 1.22 : (isHybrid ? 1.24 : 1.28));
-    gl.uniform1f(uAscii.fgLumBoost, isHybrid ? 0.14 : 0.28);
+    gl.bindTexture(gl.TEXTURE_2D, atlas.lutTex);
+    gl.uniform1i(uNycTrue.video, 0);
+    gl.uniform1i(uNycTrue.atlas, 1);
+    gl.uniform1i(uNycTrue.shapeLut, 2);
+    gl.uniform2f(uNycTrue.vidSize, subW, subH);
+    gl.uniform2f(uNycTrue.res, canvas.width, canvas.height);
+    gl.uniform2f(uNycTrue.cell, cw, ch);
+    gl.uniform1f(uNycTrue.glyphCount, atlas.count);
+    gl.uniform1f(uNycTrue.vidGamma, 1.0);
+    gl.uniform1f(uNycTrue.vidSat, 1.0);
+    gl.uniform1f(uNycTrue.unsharp, 0.0);
+    gl.uniform1f(uNycTrue.skyBg, 0.56);
+    gl.uniform1f(uNycTrue.skyFg, 1.36);
+    gl.uniform1f(uNycTrue.fromFbo, 1.0);
+    gl.uniform2f(uNycTrue.gridRes, cols, rows);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     return true;
   }
@@ -973,7 +903,7 @@ function createEngine(canvas) {
     setActive: (name, durationMs, locked) => {
       for (const [key, slot] of Object.entries(videos)) {
         if (key === name) {
-          slot.desiredDurMs = durationMs || 18000;
+          slot.desiredDurMs = durationMs || 12800;
           slot.locked = !!locked;
           slot.applyTiming(true);
           slot.vid.play().catch(() => {});
@@ -982,7 +912,9 @@ function createEngine(canvas) {
         }
       }
     },
-    isReady: name => name === 'beach' || (name === 'cloud' ? (cloudImgReady && cloudMaskReady) : !!(videos[name] && videos[name].ready)),
+    isReady: name => name === 'cloud'
+      ? (cloudImgReady && cloudMaskReady)
+      : !!(videos[name] && videos[name].ready),
   };
 }
 
